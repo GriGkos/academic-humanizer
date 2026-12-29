@@ -77,6 +77,9 @@ URL_RE = re.compile(
     r"https?://(?:[^\s)>\]»\"']|\([^\s()]*\))+",
     re.I,
 )
+TEX_CITE_RE = re.compile(
+    r"\\(?:cite|citet|citep|autocite|parencite|textcite|citealp|citealt)\*?(?:\s*\[[^\]]*\])*\s*\{([^}]+)\}"
+)
 INLINE_CODE_RE = re.compile(r"`([^`\n]{1,120})`")
 QUOTE_RU_RE = re.compile(r"«([^«»\n]{10,400})»")
 QUOTE_EN_RE = re.compile(r'"([^"\n]{15,400})"|“([^”\n]{15,400})”')
@@ -245,7 +248,12 @@ def strip_tex_for_prose(raw: str, default_title: str = "Main text") -> list[Sect
     return [s for s in sections if s.paragraphs]
 
 
-def extract_docx_sections(path: Path, include_all: bool = False, default_title: str = "Основной текст") -> tuple[list[Section], str]:
+def extract_docx_sections(
+    path: Path,
+    include_all: bool = False,
+    default_title: str = "Основной текст",
+    min_para_len: int = 35,
+) -> tuple[list[Section], str]:
     with zipfile.ZipFile(path) as z:
         tree = ET.fromstring(z.read("word/document.xml"))
     body = tree.find(f"{W_NS}body")
@@ -280,7 +288,7 @@ def extract_docx_sections(path: Path, include_all: bool = False, default_title: 
             cur = Section(p.strip().lstrip("#").strip())
         elif re.match(r"^(?:рисунок|рис\.|таблица|figure|fig\.|table)\s+\d+", low):
             continue
-        elif len(p) >= 35:
+        elif len(p) >= min_para_len:
             cur.paragraphs.append(p)
     if cur.paragraphs:
         sections.append(cur)
@@ -328,7 +336,7 @@ def load_document(
 ) -> tuple[list[Section], str, str]:
     ext = path.suffix.lower()
     if ext == ".docx":
-        secs, raw = extract_docx_sections(path, include_all=include_all, default_title=default_title)
+        secs, raw = extract_docx_sections(path, include_all=include_all, default_title=default_title, min_para_len=min_para_len)
         return secs, raw, "docx"
     if ext == ".tex":
         raw = path.read_text(encoding="utf-8")
@@ -408,8 +416,24 @@ def extract_qualifiers(text: str, lang: str = "ru") -> dict[str, int]:
     return out
 
 
-def extract_facts(text: str, lang: str = "ru") -> dict:
-    """Extended Fact Lock extractor: citations, years, decimals, percents, units, URLs, code, quotes, qualifiers."""
+def extract_tex_citations(raw: str) -> set[str]:
+    """Extract citation keys from TeX citation macros outside comments and verbatim blocks."""
+    text = raw
+    for env in ("verbatim", "verbatim*", "lstlisting", "minted"):
+        text = re.sub(rf"\\begin\{{{re.escape(env)}\}}.*?\\end\{{{re.escape(env)}\}}", " ", text, flags=re.S)
+    text = re.sub(r"\\verb\*?(.)(?:(?!\1).)*\1", " ", text)
+    text = re.sub(r"(?<!\\)(?:\\\\)*%.*", lambda m: m.group(0)[: m.group(0).find("%")], text)
+    keys: set[str] = set()
+    for m in TEX_CITE_RE.finditer(text):
+        for part in m.group(1).split(","):
+            key = part.strip()
+            if key:
+                keys.add(key)
+    return keys
+
+
+def extract_facts(text: str, lang: str = "ru", raw_tex: str = "") -> dict:
+    """Extended Fact Lock extractor: citations (incl. TeX keys), years, decimals, percents, units, URLs, code, quotes, qualifiers."""
     citations: set[str] = set()
     for grp in re.findall(r"\[(\d+(?:\s*[-–—,]\s*\d+)*)\]", text):
         for part in re.split(r"\s*,\s*", grp):
@@ -422,6 +446,8 @@ def extract_facts(text: str, lang: str = "ru") -> dict:
                     citations.update((str(a), str(b)))
             elif part.isdigit():
                 citations.add(part)
+    if raw_tex:
+        citations.update(extract_tex_citations(raw_tex))
 
     years = set(re.findall(r"\b(?:19\d{2}|20\d{2})\b", text))
     decimals = {m.replace(",", ".") for m in re.findall(r"\b\d+[.,]\d+\b", text)}

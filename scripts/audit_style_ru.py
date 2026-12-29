@@ -311,7 +311,7 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
         "sec_reports": sec_reports,
         "para_findings": sorted(para_findings, reverse=True),
         "hygiene": hygiene,
-        "facts": extract_facts(all_text, lang="ru"),
+        "facts": extract_facts(all_text, lang="ru", raw_tex=raw_text if fmt == "tex" else ""),
     }
 
 
@@ -435,13 +435,14 @@ def main() -> int:
     model_keys = [k.strip() for k in args.models.split(",") if k.strip()]
     files = [args.input] + ([args.compare] if args.compare else [])
     summaries = []
-    min_len = 10 if args.genre == "chat" else 35
+    min_len = 10 if args.genre == "chat" else (15 if args.genre == "email" else 35)
+    include_all = args.all or args.genre in ("email", "chat")
 
     for fpath in files:
         if not fpath.exists():
             print(f"Файл не найден: {fpath}", file=sys.stderr)
             return 2
-        sections, raw, fmt = load_document(fpath, include_all=args.all, default_title="Основной текст", min_para_len=min_len)
+        sections, raw, fmt = load_document(fpath, include_all=include_all, default_title="Основной текст", min_para_len=min_len)
         heur = analyze_heuristics(sections, raw, fmt, args.genre)
         neural = run_neural_audit(sections, model_keys, local_only=not args.allow_download) if args.neural else None
         print_report(fpath, sections, heur, neural, args.top)

@@ -443,6 +443,59 @@ A & B \\
         self.assertIn("middle", cleaned)
         self.assertIn("after", cleaned)
 
+    def test_codex_review_fixes_docx_correspondence_and_tex_citations(self) -> None:
+        doc_tpl = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>{p1}</w:t></w:r></w:p>
+    <w:p><w:r><w:t>{p2}</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            d_mail1 = Path(td) / "mail1.docx"
+            d_mail2 = Path(td) / "mail2.docx"
+            with zipfile.ZipFile(d_mail1, "w") as z:
+                z.writestr("word/document.xml", doc_tpl.format(p1="I hope this email finds you well.", p2="Please send Chapter 2 by May 24."))
+            with zipfile.ZipFile(d_mail2, "w") as z:
+                z.writestr("word/document.xml", doc_tpl.format(p1="Hi,", p2="Please send Chapter 2 by May 25."))
+
+            r_mail = run_script("audit_style_en.py", "--input", str(d_mail1), "--compare", str(d_mail2), "--genre", "email")
+            self.assertEqual(r_mail.returncode, 0, r_mail.stderr)
+            self.assertIn("email-cliche=1", r_mail.stdout)
+            self.assertIn("2 para", r_mail.stdout)
+
+            d_chat = Path(td) / "chat.docx"
+            with zipfile.ZipFile(d_chat, "w") as z:
+                z.writestr("word/document.xml", doc_tpl.format(p1="Great question!", p2="Sure, done."))
+            r_chat = run_script("audit_style_en.py", "--input", str(d_chat), "--genre", "chat")
+            self.assertEqual(r_chat.returncode, 0, r_chat.stderr)
+            self.assertIn("chatbot-artifact=1", r_chat.stdout)
+
+            t1 = Path(td) / "cite1.tex"
+            t2 = Path(td) / "cite2.tex"
+            t1.write_text(
+                "\\documentclass{article}\n\\begin{document}\n% \\cite{Ignored2019}\n"
+                "Prior work shows this effect \\cite{Smith2020} and \\citep[p.~3]{Alpha2021, Beta2022}.\n"
+                "\\end{document}\n",
+                encoding="utf-8",
+            )
+            t2.write_text(
+                "\\documentclass{article}\n\\begin{document}\n"
+                "Prior work shows this effect \\cite{Jones2020} and \\citep[p.~3]{Alpha2021, Beta2022}.\n"
+                "\\end{document}\n",
+                encoding="utf-8",
+            )
+            r_tex_en = run_script("audit_style_en.py", "--input", str(t1), "--compare", str(t2), "--genre", "article")
+            self.assertEqual(r_tex_en.returncode, 0, r_tex_en.stderr)
+            self.assertIn("lost=['Smith2020']", r_tex_en.stdout)
+            self.assertIn("added=['Jones2020']", r_tex_en.stdout)
+            self.assertNotIn("Ignored2019", r_tex_en.stdout)
+
+            r_tex_ru = run_script("audit_style_ru.py", "--input", str(t1), "--compare", str(t2), "--genre", "article")
+            self.assertEqual(r_tex_ru.returncode, 0, r_tex_ru.stderr)
+            self.assertIn("пропали=['Smith2020']", r_tex_ru.stdout)
+            self.assertIn("добавлены=['Jones2020']", r_tex_ru.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
