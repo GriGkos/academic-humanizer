@@ -128,7 +128,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
+    parser.add_argument(
+        "--no-gost",
+        action="store_true",
+        help="Отключить предупреждения про цветные таблицы/заголовки/врезки (для шаблонов IEEE/ACM/Nature)",
+    )
     args = parser.parse_args()
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     try:
         old_text = args.before.read_text(encoding="utf-8")
         new_text = args.after.read_text(encoding="utf-8")
@@ -137,8 +146,8 @@ def main() -> int:
         return 2
 
     struct_issues = check_structure(new_text)
-    colored_tables = find_colored_tables(new_text)
-    colored_style = find_colored_headings_or_boxes(new_text)
+    colored_tables = [] if args.no_gost else find_colored_tables(new_text)
+    colored_style = [] if args.no_gost else find_colored_headings_or_boxes(new_text)
     old, new = extract(old_text), extract(new_text)
 
     if colored_tables:

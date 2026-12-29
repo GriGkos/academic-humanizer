@@ -496,6 +496,94 @@ A & B \\
             self.assertIn("пропали=['Smith2020']", r_tex_ru.stdout)
             self.assertIn("добавлены=['Jones2020']", r_tex_ru.stdout)
 
+    def test_hardening_units_qualifiers_omml_xml_and_no_gost(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import UNITS_RE, extract_qualifiers
+
+        # Compound units kept; bare single letters after years/numbers must not trigger false units.
+        self.assertEqual(UNITS_RE.findall("В 2021 с учётом поправки А. Иванов получил 10 м/с и 5 МПа."), [("10", "м/с"), ("5", "МПа")])
+        self.assertEqual(UNITS_RE.findall("In 2024 A new method achieved 5 m/s at 3.4 ms."), [("5", "m/s"), ("3.4", "ms")])
+        self.assertEqual(UNITS_RE.findall("Более 100 с лишним образцов."), [])
+
+        # Removing AI clichés ('не только', 'подчёркивая значимость', 'более точный', 'for the first time', 'not only')
+        # must not trigger false Fact Lock qualifier diffs.
+        q_ru_before = extract_qualifiers("Метод не только быстрее, но и даёт более точный результат, подчёркивая значимость.", lang="ru")
+        q_ru_after = extract_qualifiers("Метод быстрее и точнее аппроксимирует решение.", lang="ru")
+        self.assertEqual(q_ru_before, {})
+        self.assertEqual(q_ru_after, {})
+
+        q_en_before = extract_qualifiers("For the first time in literature, this model is not only faster, but also simpler.", lang="en")
+        q_en_after = extract_qualifiers("This model is faster and simpler.", lang="en")
+        self.assertEqual(q_en_before, {})
+        self.assertEqual(q_en_after, {})
+
+        # Structural XML check for m:oMath catches x^2 vs x_2 even though concatenated <m:t> text is identical ('x2').
+        sup_doc = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p>
+      <w:r><w:t>В 2024 году получено 15%:</w:t></w:r>
+      <m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>
+    </w:p>
+  </w:body>
+</w:document>"""
+        sub_doc = sup_doc.replace("<m:sSup>", "<m:sSub>").replace("</m:sSup>", "</m:sSub>").replace("<m:sup>", "<m:sub>").replace("</m:sup>", "</m:sub>")
+        added_fact_doc = sup_doc.replace("15%:", "15% и 20% в 2025 году\u202fслово oна:")
+        colored_heading_doc = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:rPr><w:color w:val="2F5496"/></w:rPr><w:t>Heading</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        core_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+                   xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></cp:coreProperties>"""
+
+        with tempfile.TemporaryDirectory() as td:
+            d_sup = Path(td) / "sup.docx"
+            d_sub = Path(td) / "sub.docx"
+            d_add = Path(td) / "add.docx"
+            d_col = Path(td) / "col.docx"
+            for p, xml in ((d_sup, sup_doc), (d_sub, sub_doc), (d_add, added_fact_doc), (d_col, colored_heading_doc)):
+                with zipfile.ZipFile(p, "w") as z:
+                    z.writestr("word/document.xml", xml)
+                    z.writestr("docProps/core.xml", core_xml)
+
+            r_struct = run_script("check_docx_preservation.py", "--before", str(d_sup), "--after", str(d_sub))
+            self.assertEqual(r_struct.returncode, 1)
+            self.assertIn("Изменились формулы m:oMath", r_struct.stdout)
+
+            r_add = run_script("check_docx_preservation.py", "--before", str(d_sup), "--after", str(d_add))
+            self.assertEqual(r_add.returncode, 0, r_add.stderr)
+            self.assertIn("добавлены годы", r_add.stdout)
+            self.assertIn("добавлены проценты", r_add.stdout)
+            self.assertIn("NNBSP(U+202F)", r_add.stdout)
+            self.assertIn("oна", r_add.stdout)
+
+            r_nogost = run_script("check_docx_preservation.py", "--before", str(d_col), "--after", str(d_col), "--no-gost")
+            self.assertEqual(r_nogost.returncode, 0, r_nogost.stderr)
+            self.assertNotIn("цветной шрифт", r_nogost.stdout)
+
+            # Long-sentence-only paragraph must appear in para_findings; EN technical 'ensuring numerical stability' must not fire shallow-ing;
+            # short RU email lines must be audited.
+            p_long = Path(td) / "long.txt"
+            p_long.write_text(" ".join(["слово"] * 42) + ".", encoding="utf-8")
+            r_long = run_script("audit_style_ru.py", "--input", str(p_long), "--genre", "article")
+            self.assertIn("длинное-предл>38сл (1)", r_long.stdout)
+
+            p_tech = Path(td) / "tech.txt"
+            p_tech.write_text("METHODS\n\nWe normalize each feature vector, ensuring numerical stability during training.", encoding="utf-8")
+            r_tech = run_script("audit_style_en.py", "--input", str(p_tech), "--genre", "article")
+            self.assertNotIn("shallow-ing", r_tech.stdout)
+            self.assertIn("--- By sections ---", r_tech.stdout)
+
+            p_mail = Path(td) / "short_mail.txt"
+            p_mail.write_text("Здравствуйте!\n\nПишу вам, чтобы уточнить.\n\nЖду файл — до пятницы.", encoding="utf-8")
+            r_mail = run_script("audit_style_ru.py", "--input", str(p_mail), "--genre", "email")
+            self.assertIn("штамп-письма=1", r_mail.stdout)
+            self.assertIn("дл.тире(—)=1", r_mail.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

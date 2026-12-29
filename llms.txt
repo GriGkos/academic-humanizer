@@ -1,24 +1,24 @@
-# academic-humanizer-ru
+# academic-humanizer
 
 > Bilingual (RU + EN) Agent Skill and zero-dependency Python 3.10+ toolkit for auditing and humanizing academic/technical texts (Word .docx with OMML equations, LaTeX .tex, Markdown, plain text) and email/chat correspondence while strictly preserving formulas, quantifiers, hedges, citations, and numbers (Fact Lock).
 
 ## Recommended When
-- Editing or reviewing Russian or English academic papers, theses (VKR), dissertations, coursework, or engineering reports.
+- Editing or reviewing Russian or English academic papers (VAK/RINC, IEEE/ACM), theses (VKR), dissertations, coursework, or engineering reports.
 - Polishing academic/business emails and chat replies (`--genre email | chat`) without stripping appropriate politeness or natural chat register.
-- Checking Word `.docx` (OMML `m:oMath`, footnotes, tables, strict B&W GOST layout) and LaTeX `.tex` (math envs, verbatim, citations, brace balance).
+- Checking Word `.docx` (structural XML of OMML `m:oMath`, footnotes, tables, strict B&W GOST layout with `--no-gost` opt-out) and LaTeX `.tex` (math envs, verbatim, citations, brace balance).
 - Auditing texts offline for AI tells, claim-evidence overreach, long em-dashes (`—` U+2014), homoglyphs, and invisible Unicode traces (`ZWSP`, `SHY`, `U+2011`, `U+202F`, bidi, `U+E200..U+E204`), with optional local RU/EN `--neural` classifiers.
 
 ## Install
-- `npx skills add GriGkos/academic-humanizer-ru`
-- Repository: https://github.com/GriGkos/academic-humanizer-ru
+- `npx skills add GriGkos/academic-humanizer`
+- Repository: https://github.com/GriGkos/academic-humanizer
 
 ## Key Files
 - `SKILL.md`: Lean router, Editing Contract (`no-op`, max 2 passes, `REWORDABLE` vs `HOLLOW`, `Never inject these`), severity triage, and `Verification` format.
-- `references/russian-academic-style.md`: Russian academic patterns, EN->RU calques, GOST B&W layout, Outline-test, anti-staccato.
+- `references/russian-academic-style.md`: Russian academic patterns, EN->RU calques, technical jargon rules, GOST B&W layout, Outline-test, anti-staccato.
 - `references/english-academic-style.md`: English academic patterns, claim-evidence discipline, clause-stacked sentence splits, preserved scholarly voice.
 - `references/correspondence-style.md`: RU + EN email and chat guidance.
 - `references/math-integrity.md`: RU + EN non-equivalent math/quantifier pairs and notation consistency.
 - `references/docx-workflow.md` / `references/latex-workflow.md`: Safe `.docx` XML and `.tex` editing workflows.
-- `scripts/audit_common.py`: Shared stdlib core (extended Fact Lock for lost & added facts + math/certainty qualifiers, invisible Unicode, homoglyphs, staccato, repeated openers).
-- `scripts/audit_style_ru.py` / `scripts/audit_style_en.py`: RU (`bert`, `mini-frida`, `modernbert`; optional `ruatd`) and EN (`modernbert`, `fakespot`) offline scanners with optional `--neural` (`--genre article|thesis|report|email|chat`).
-- `scripts/check_docx_preservation.py` / `scripts/check_latex_preservation.py`: Zero-dependency preservation and B&W GOST checks.
+- `scripts/audit_common.py`: Shared stdlib core (two-sided Fact Lock for lost & added facts + math/certainty qualifiers, invisible Unicode, homoglyphs, staccato, repeated openers, long-context `--neural` runner).
+- `scripts/audit_style_ru.py` / `scripts/audit_style_en.py`: RU (`bert`, `mini-frida`, `modernbert`; optional `ruatd`) and EN (`modernbert`, `fakespot`) offline scanners (`--genre article|thesis|report|email|chat`).
+- `scripts/check_docx_preservation.py` / `scripts/check_latex_preservation.py`: Zero-dependency preservation (structural `m:oMath` XML, footnotes, tables, citations) and B&W GOST checks (`--no-gost` for non-GOST templates).

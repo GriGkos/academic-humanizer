@@ -46,8 +46,10 @@ AI_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
         r"has the potential to revolutionize|cannot be overstated|indelible mark|lasting legacy)\b", re.I
     ), 2.0),
     ("shallow-ing", re.compile(
-        r"(?:,|—|–)\s+(?:thereby\s+)?(?:highlighting|underscoring|emphasizing|ensuring|reflecting|symbolizing|"
-        r"showcasing|fostering|cultivating|contributing to)\s+[^.!?]{0,75}[.!?]", re.I
+        r"(?:,|—|–)\s+(?:thereby\s+)?(?:"
+        r"(?:highlighting|underscoring|emphasizing|reflecting|symbolizing|showcasing|fostering|cultivating)\s+"
+        r"|(?:ensuring|contributing to)\s+(?:a\s+|the\s+)?(?:seamless|robust|comprehensive|holistic|broader|deeper|greater|overall|lasting|enduring)\b"
+        r")[^.!?]{0,75}[.!?]", re.I
     ), 1.7),
     ("copula-avoidance", re.compile(
         r"\b(?:serves as|stands as|functions as|operates as|boasts a)\b", re.I
@@ -191,6 +193,7 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
             ls_hits = count_long_sentences(p, threshold=35)
             if ls_hits:
                 long_sents_total += ls_hits
+                score += 0.4 * ls_hits
                 reasons.append(f"long-sent>35w ({ls_hits})")
         plens = sent_word_counts(p)
         if gw["cv_target"] > 0 and len(plens) >= 4:
@@ -348,6 +351,14 @@ def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dic
     if heur["cleanliness"] == 100:
         print("Note: 100/100 means zero heuristic hits, not a target or proof of evidence quality.")
 
+    print("\n--- By sections ---")
+    for sr in heur["sec_reports"]:
+        flag = "!" if (sr["cliches"] >= 2 or (sr["sents"] >= 6 and sr["cv"] < 0.28 and heur["genre"] != "chat") or sr["rep_openers"] >= 2) else " "
+        print(
+            f" {flag} {sr['title'][:58]:58s} | w/sent={sr['mean_w']:4.1f} CV={sr['cv']:.2f} "
+            f"| signals={sr['cliches']:2d} | rep_openers={sr['rep_openers']}"
+        )
+
     if heur["para_findings"]:
         print(f"\n--- Top-{min(top_k, len(heur['para_findings']))} paragraphs ---")
         for score, idx, sec_title, reasons, snip in heur["para_findings"][:top_k]:
@@ -395,7 +406,7 @@ def main() -> int:
     model_keys = [k.strip() for k in args.models.split(",") if k.strip()]
     files = [args.input] + ([args.compare] if args.compare else [])
     summaries = []
-    min_len = 10 if args.genre == "chat" else (15 if args.genre == "email" else 35)
+    min_len = 10 if args.genre in ("email", "chat") else 35
     include_all = args.all or args.genre in ("email", "chat")
 
     for fpath in files:

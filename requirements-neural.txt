@@ -1,4 +1,5 @@
 # Optional dependencies — only needed if you pass `--neural` to scripts/audit_style_ru.py or scripts/audit_style_en.py.
-# The core 0-100 style scanner, Fact Lock, and DOCX/LaTeX preservation checkers use Python stdlib only.
+# The core 0-100 style scanners, Fact Lock, and DOCX/LaTeX preservation checkers use Python 3.10+ stdlib only.
+# transformers>=4.48 is required for ModernBERT defaults (bert/mini-frida/ruatd also work on older transformers).
 torch>=2.1
-transformers>=4.40
+transformers>=4.48

@@ -212,6 +212,7 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
             ls_hits = count_long_sentences(p, threshold=38)
             if ls_hits:
                 long_sents_total += ls_hits
+                score += 0.4 * ls_hits
                 reasons.append(f"длинное-предл>38сл ({ls_hits})")
         plens = sent_word_counts(p)
         if gw["cv_target"] > 0 and len(plens) >= 4:
@@ -435,7 +436,7 @@ def main() -> int:
     model_keys = [k.strip() for k in args.models.split(",") if k.strip()]
     files = [args.input] + ([args.compare] if args.compare else [])
     summaries = []
-    min_len = 10 if args.genre == "chat" else (15 if args.genre == "email" else 35)
+    min_len = 10 if args.genre in ("email", "chat") else 35
     include_all = args.all or args.genre in ("email", "chat")
 
     for fpath in files:

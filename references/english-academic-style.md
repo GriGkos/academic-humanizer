@@ -1,6 +1,6 @@
 # English Academic Style: AI Tells, Claim-Evidence Discipline & Preservation Rules
 
-Synthesized from `AIScientists-Dev/academic-humanizer` (MIT), `blader/humanizer` v4 (MIT), `conorbronsdon/avoid-ai-writing` (MIT), and `isatimur/de-slop` (MIT) for papers, theses, dissertations, and engineering reports. **Load only for English academic prose.**
+Reference guide for papers, theses, dissertations, and engineering reports in English. **Load only for English academic prose.**
 
 ---
 
@@ -19,7 +19,7 @@ Neutral, precise, results-forward academic prose *is* the human voice. Do not in
 - **Shallow `-ing` tails:** *"...improving robustness, highlighting the importance of the method."* Delete the tail or replace with the measured effect from the source.
 - **Copula avoidance:** *serves as, stands as, functions as, boasts a* -> *is, are, has*.
 - **Forced triads & synonym cycling:** do not pad lists to three items; keep technical terms consistent instead of cycling *method -> framework -> paradigm -> approach*.
-- **Em-dash (`—` U+2014) ban:** remove `—` entirely (and `---` in LaTeX); recast with commas, colons, parentheses, or split sentences. Use en-dash (`–` U+2013 / `--`) only for numeric ranges (`4–7%`) or equations.
+- **Em-dash (`—` U+2014) ban:** remove `—` entirely (and `---` in LaTeX); recast with commas, colons, semicolons, or split sentences. Use en-dash (`–` U+2013 / `--`) only for numeric ranges (`4–7%`) or equations.
 - **Decorative formatting:** avoid bold-labeled vertical lists (`- **Speed:** ...`) when prose works better, Title Case fluff headings, and chatbot residue (*"I hope this helps"*, *"Great question!"*).
 
 ---

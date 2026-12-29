@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Conservative preservation, Fact Lock & hygiene checker for edited Russian academic .docx files.
+"""Conservative preservation, Fact Lock & hygiene checker for edited academic .docx files.
 
-Verifies OMML equations (m:oMath), footnote references, drawings, tables, table numbers,
-bracket citations [1]..[N], Fact Lock (years/percentages/decimals), and flags DOCX hygiene
-issues (invisible zero-width chars, mixed Cyrillic/Latin homoglyphs, U+2011, double spaces,
-python-docx metadata, stray LaTeX commands). Zero third-party dependencies.
+Verifies OMML equations (m:oMath — structural XML + text), footnote references, drawings,
+tables, table numbers, bracket citations [1]..[N], two-sided Fact Lock (lost & added
+years/percentages), and flags DOCX hygiene issues (invisible chars incl. U+202F/bidi/
+ChatGPT U+E200..U+E204, mixed Cyrillic/Latin homoglyphs, U+2011, double spaces,
+python-docx metadata, stray LaTeX commands, and GOST B&W formatting unless --no-gost).
+Zero third-party dependencies.
 """
 
 from __future__ import annotations
@@ -17,11 +19,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-M_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from audit_common import M_NS, W_NS, find_homoglyphs, find_invisible  # noqa: E402
 
 LATEX_LEAK_RE = re.compile(r"(?:\\(?:leq|geq|gg|ll|approx|cdot|alpha|beta|gamma|sigma|Delta|frac|sum|int)\b|\$\$)")
-MIXED_SCRIPT_WORD_RE = re.compile(r"\b(?=[A-Za-zА-Яа-яЁё]*[А-Яа-яЁё])(?=[A-Za-zА-Яа-яЁё]*[A-Za-z])[A-Za-zА-Яа-яЁё]{3,}\b")
 COLORED_TBL_STYLE_RE = re.compile(
     r"(?:accent|color|shading|medium|dark|light(?:grid|list|shading)|gridtable[2-7]|listtable[2-7]|plaintable[1-5])",
     re.IGNORECASE,
@@ -30,19 +32,33 @@ NEUTRAL_FILLS = {"", "auto", "none", "ffffff"}
 NEUTRAL_COLORS = {"", "auto", "none", "000000"}
 NEUTRAL_THEME_COLORS = {"", "text1", "dark1"}
 HEADING_STYLE_RE = re.compile(r"(?:heading|title|subtitle|заголовок)", re.IGNORECASE)
-INVISIBLE_CHARS = {
-    "\u200b": "ZWSP",
-    "\u200c": "ZWNJ",
-    "\u200d": "ZWJ",
-    "\ufeff": "BOM",
-    "\u00ad": "SHY",
-    "\u2060": "WJ",
-    "\u2011": "U+2011",
-}
 
 
 def extract_math_text(el: ET.Element) -> str:
     return "".join(t.text for t in el.iter(f"{M_NS}t") if t.text).strip()
+
+
+def normalize_math_xml(el: ET.Element) -> str:
+    """Canonical structural XML signature for m:oMath (ignores whitespace and Word rsid* attrs)."""
+    parts: list[str] = []
+
+    def _walk(node: ET.Element) -> None:
+        tag = node.tag.split("}", 1)[-1]
+        attrs = sorted(
+            (k.split("}", 1)[-1], v)
+            for k, v in node.attrib.items()
+            if not k.split("}", 1)[-1].startswith("rsid")
+        )
+        attr_str = "".join(f" {k}={v!r}" for k, v in attrs)
+        parts.append(f"<{tag}{attr_str}>")
+        if node.text and node.text.strip():
+            parts.append(node.text.strip())
+        for child in node:
+            _walk(child)
+        parts.append(f"</{tag}>")
+
+    _walk(el)
+    return "".join(parts)
 
 
 def find_colored_tables(tables: list[ET.Element]) -> list[str]:
@@ -255,7 +271,9 @@ def extract_docx_state(path: Path) -> dict:
     body = doc_tree.find(f"{W_NS}body")
     assert body is not None, f"Missing w:body in {path}"
 
-    maths_txt = [extract_math_text(om) for om in body.iter(f"{M_NS}oMath")]
+    maths_nodes = list(body.iter(f"{M_NS}oMath"))
+    maths_txt = [extract_math_text(om) for om in maths_nodes]
+    maths_xml = [normalize_math_xml(om) for om in maths_nodes]
 
     fn_refs = [
         ref.get(f"{W_NS}id")
@@ -301,12 +319,8 @@ def extract_docx_state(path: Path) -> dict:
         "".join(x.text for x in p.iter(f"{W_NS}t") if x.text)
         for p in body.iter(f"{W_NS}p")
     )
-    inv_found = {lbl: full_text.count(ch) for ch, lbl in INVISIBLE_CHARS.items() if full_text.count(ch) > 0}
-    homoglyphs = sorted({
-        m.group(0) for m in MIXED_SCRIPT_WORD_RE.finditer(prose_only)
-        if not (len(m.group(0)) <= 3 and re.match(r"^[a-zA-Z][А-Яа-яЁё]{1,2}$", m.group(0)))
-        and not re.match(r"^[А-ЯЁ]{2,}[a-z]$", m.group(0))
-    })
+    inv_found = find_invisible(full_text)
+    homoglyphs = find_homoglyphs(prose_only)
 
     slop_fmt = find_colored_headings_and_callouts(body, styles_tree)
 
@@ -328,6 +342,7 @@ def extract_docx_state(path: Path) -> dict:
 
     return {
         "maths_txt": maths_txt,
+        "maths_xml": maths_xml,
         "fn_refs": fn_refs,
         "fn_defs": fn_defs,
         "drawings_count": len(drawings),
@@ -346,7 +361,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
+    parser.add_argument(
+        "--no-gost",
+        action="store_true",
+        help="Отключить предупреждения про цветные таблицы/заголовки/врезки (для шаблонов IEEE/ACM/Nature)",
+    )
     args = parser.parse_args()
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     try:
         st_b = extract_docx_state(args.before)
@@ -363,11 +386,13 @@ def main() -> int:
     pct_w = (100.0 * delta_w / st_b["word_count"]) if st_b["word_count"] else 0.0
     print(f"  Слов: {st_b['word_count']} -> {st_a['word_count']} ({delta_w:+d}, {pct_w:+.1f}%)")
 
-    if st_b["maths_txt"] == st_a["maths_txt"]:
-        print(f"  [OK] Формулы m:oMath: сохранены все {len(st_a['maths_txt'])} шт.")
+    if st_b["maths_xml"] == st_a["maths_xml"]:
+        print(f"  [OK] Формулы m:oMath: сохранены все {len(st_a['maths_xml'])} шт. (текст + структура XML).")
     else:
-        errors.append(f"Изменились формулы m:oMath: было {len(st_b['maths_txt'])}, стало {len(st_a['maths_txt'])}")
-        diff = list(difflib.unified_diff(st_b["maths_txt"], st_a["maths_txt"], fromfile="before_math", tofile="after_math", lineterm=""))
+        errors.append(f"Изменились формулы m:oMath: было {len(st_b['maths_xml'])}, стало {len(st_a['maths_xml'])}")
+        src_b = st_b["maths_txt"] if st_b["maths_txt"] != st_a["maths_txt"] else st_b["maths_xml"]
+        src_a = st_a["maths_txt"] if st_b["maths_txt"] != st_a["maths_txt"] else st_a["maths_xml"]
+        diff = list(difflib.unified_diff(src_b, src_a, fromfile="before_math", tofile="after_math", lineterm=""))
         print("  [DIFF] Отличия в формулах m:oMath:")
         for ln in diff[:60]:
             print("   ", ln)
@@ -398,14 +423,20 @@ def main() -> int:
         warnings.append(f"Изменился набор ссылок [...]: пропали={missing}, добавлены={added}")
 
     lost_years = sorted(st_b["years"] - st_a["years"])
+    added_years = sorted(st_a["years"] - st_b["years"])
     lost_pcts = sorted(st_b["percents"] - st_a["percents"])
-    if not lost_years and not lost_pcts:
+    added_pcts = sorted(st_a["percents"] - st_b["percents"])
+    if not lost_years and not lost_pcts and not added_years and not added_pcts:
         print(f"  [OK] Fact Lock: все годы ({len(st_b['years'])}) и проценты ({len(st_b['percents'])}) сохранены.")
     else:
         if lost_years:
             warnings.append(f"Fact Lock — пропали годы: {lost_years}")
+        if added_years:
+            warnings.append(f"Fact Lock — добавлены годы (проверь на отсебятину): {added_years}")
         if lost_pcts:
             warnings.append(f"Fact Lock — пропали проценты: {lost_pcts}")
+        if added_pcts:
+            warnings.append(f"Fact Lock — добавлены проценты (проверь на отсебятину): {added_pcts}")
 
     hyg = st_a["hygiene"]
     if hyg["invisible"]:
@@ -420,25 +451,26 @@ def main() -> int:
         warnings.append("В docProps/core.xml остался маркер 'python-docx' — очисти метаданные.")
     if hyg["latex_leaks"]:
         warnings.append(f"Похоже на утечку LaTeX в текст DOCX: {hyg['latex_leaks'][:8]}")
-    if hyg["colored_tables"]:
-        warnings.append(
-            "Обнаружены цветные таблицы (нарушение запрета на цветные таблицы — оставь чёрно-белое оформление по ГОСТ): "
-            + " | ".join(hyg["colored_tables"])
-        )
-    if hyg["colored_headings"]:
-        warnings.append(
-            "Обнаружены синие/цветные заголовки (по ГОСТ заголовки строго чёрные Times New Roman): "
-            + ", ".join(hyg["colored_headings"][:6])
-        )
-    if hyg["colored_prose"]:
-        warnings.append(
-            "Обнаружен цветной шрифт в основном тексте (вне гиперссылок; по ГОСТ текст чёрный): "
-            + ", ".join(hyg["colored_prose"][:6])
-        )
-    if hyg["callout_boxes"]:
-        warnings.append(
-            f"Обнаружены цветные абзацные врезки/рамки (callout-блоки): {hyg['callout_boxes']} шт. (убери «слопное» оформление, оставь строгий текст по ГОСТ)."
-        )
+    if not args.no_gost:
+        if hyg["colored_tables"]:
+            warnings.append(
+                "Обнаружены цветные таблицы (нарушение запрета на цветные таблицы — оставь чёрно-белое оформление по ГОСТ): "
+                + " | ".join(hyg["colored_tables"])
+            )
+        if hyg["colored_headings"]:
+            warnings.append(
+                "Обнаружены синие/цветные заголовки (по ГОСТ заголовки строго чёрные Times New Roman): "
+                + ", ".join(hyg["colored_headings"][:6])
+            )
+        if hyg["colored_prose"]:
+            warnings.append(
+                "Обнаружен цветной шрифт в основном тексте (вне гиперссылок; по ГОСТ текст чёрный): "
+                + ", ".join(hyg["colored_prose"][:6])
+            )
+        if hyg["callout_boxes"]:
+            warnings.append(
+                f"Обнаружены цветные абзацные врезки/рамки (callout-блоки): {hyg['callout_boxes']} шт. (убери «слопное» оформление, оставь строгий текст по ГОСТ)."
+            )
 
     for w in warnings:
         print(f"  [WARN] {w}")

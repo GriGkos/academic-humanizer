@@ -81,15 +81,20 @@ TEX_CITE_RE = re.compile(
     r"\\(?:cite|citet|citep|autocite|parencite|textcite|citealp|citealt)\*?(?:\s*\[[^\]]*\])*\s*\{([^}]+)\}"
 )
 INLINE_CODE_RE = re.compile(r"`([^`\n]{1,120})`")
-QUOTE_RU_RE = re.compile(r"«([^«»\n]{10,400})»")
-QUOTE_EN_RE = re.compile(r'"([^"\n]{15,400})"|“([^”\n]{15,400})”')
+QUOTE_RU_RE = re.compile(r"«([^«»\n]{20,400})»")
+QUOTE_EN_RE = re.compile(r'"([^"\n]{20,400})"|“([^”\n]{20,400})”')
 
 UNITS_RE = re.compile(
     r"\b(\d+(?:[.,]\d+)?)\s*"
-    r"(п\.п\.|МПа|кПа|Па|мкм|нм|мм|см|км|мг|кг|ГГц|МГц|кГц|Гц|мВ|мА|кВт|МВт|Вт|°C|"
-    r"мкс|мс|нс|мин|дБ|Дж|ГБ|МБ|КБ|ТБ|м|с|ч|В|А|Н|К|"
-    r"MPa|kPa|Pa|mm|cm|km|nm|um|μm|µm|mg|kg|GHz|MHz|kHz|Hz|mV|mA|kW|MW|mW|ms|us|μs|µs|ns|dB|TB|GB|MB|KB|eV|mol|px|m|g|s|h|d|W|V|A|J|N|K)"
-    r"(?![A-Za-zА-Яа-яЁё])"
+    r"("
+    # Compound units with slash (e.g. м/с, км/ч, m/s, km/h, кДж/кг, мг/л)
+    r"(?:м|см|мм|км|кг|г|мг|л|мл|Дж|кДж|МДж|Вт|кВт|МВт|Па|кПа|МПа|моль|ммоль)/(?:с|мин|ч|сут|м|м2|м3|м²|м³|кг|г|л|мл)|"
+    r"(?:m|cm|mm|km|kg|g|mg|L|mL|J|kJ|W|kW|MW|Pa|kPa|MPa|mol)/(?:s|min|h|d|m|m2|m3|m²|m³|kg|g|L|mL)|"
+    # Unambiguous multi-character / symbolic units (avoid bare single letters like 'с', 'А', 'A', 'm')
+    r"п\.п\.|МПа|кПа|Па|мкм|нм|мм|см|км|мг|кг|ГГц|МГц|кГц|Гц|мВ|мА|кВт|МВт|Вт|°C|"
+    r"мкс|мс|нс|мин|дБ|Дж|кДж|МДж|ГБ|МБ|КБ|ТБ|мД|МД|сут|об/мин|"
+    r"MPa|kPa|Pa|mm|cm|km|nm|um|μm|µm|mg|kg|GHz|MHz|kHz|Hz|mV|mA|kW|MW|mW|ms|us|μs|µs|ns|min|dB|TB|GB|MB|KB|eV|mol|px|mD|rpm"
+    r")(?![A-Za-zА-Яа-яЁё/])"
 )
 
 # Mathematical, statistical, and epistemic qualifiers (count-checked in Fact Lock).
@@ -99,8 +104,8 @@ RU_QUALIFIERS: list[tuple[str, re.Pattern[str]]] = [
     ("примерно/около", re.compile(r"\b(?:примерно|приблизительно|около)\b", re.I)),
     ("не более", re.compile(r"\bне\s+более\b", re.I)),
     ("не менее", re.compile(r"\bне\s+менее\b", re.I)),
-    ("менее", re.compile(r"\bменее\b", re.I)),
-    ("более", re.compile(r"\bболее\b", re.I)),
+    ("менее", re.compile(r"\bменее\s+(?:чем\s+)?(?:\d|[a-zA-Zα-ωΑ-Ω])", re.I)),
+    ("более", re.compile(r"\bболее\s+(?:чем\s+)?(?:\d|[a-zA-Zα-ωΑ-Ω])", re.I)),
     ("неотрицательн*", re.compile(r"\bнеотрицательн\w*", re.I)),
     ("положительн*", re.compile(r"\bположительн\w*", re.I)),
     ("строго", re.compile(r"\bстрого\b", re.I)),
@@ -115,7 +120,7 @@ RU_QUALIFIERS: list[tuple[str, re.Pattern[str]]] = [
     ("единственн*", re.compile(r"\bединственн\w*", re.I)),
     ("только/лишь", re.compile(r"\b(?:только|лишь)\b", re.I)),
     ("впервые", re.compile(r"\bвпервые\b", re.I)),
-    ("значим*", re.compile(r"\b(?:статистически\s+)?значим\w*", re.I)),
+    ("значим*", re.compile(r"\b(?:статистически\s+)?значим(?:ый|ая|ое|ые|ого|ой|ому|ым|ых|ыми|о)\b", re.I)),
     ("доказ*", re.compile(r"\bдоказ(?:ывает|ывают|ываем|ал[аи]?|ано|ательство)\b", re.I)),
 ]
 
@@ -128,8 +133,8 @@ EN_QUALIFIERS: list[tuple[str, re.Pattern[str]]] = [
     ("likely", re.compile(r"\blikely\b", re.I)),
     ("unlikely", re.compile(r"\bunlikely\b", re.I)),
     ("approximately/about", re.compile(r"\b(?:approximately|roughly|about)\b", re.I)),
-    ("at most", re.compile(r"\bat\s+most\b", re.I)),
-    ("at least", re.compile(r"\bat\s+least\b", re.I)),
+    ("at most", re.compile(r"\b(?:at\s+most|no\s+more\s+than)\b", re.I)),
+    ("at least", re.compile(r"\b(?:at\s+least|not\s+less\s+than|no\s+less\s+than)\b", re.I)),
     ("less than", re.compile(r"\bless\s+than\b", re.I)),
     ("greater than", re.compile(r"\bgreater\s+than\b", re.I)),
     ("fewer than", re.compile(r"\bfewer\s+than\b", re.I)),
@@ -405,14 +410,28 @@ def extract_qualifiers(text: str, lang: str = "ru") -> dict[str, int]:
         cnt = len(pat.findall(text))
         if cnt:
             out[label] = cnt
+
+    def _subtract(key: str, delta: int) -> None:
+        if key in out and delta > 0:
+            rem = out[key] - delta
+            if rem > 0:
+                out[key] = rem
+            else:
+                del out[key]
+
     if lang == "ru":
-        for base, neg in (("более", "не более"), ("менее", "не менее")):
-            if base in out and neg in out:
-                rem = out[base] - out[neg]
-                if rem > 0:
-                    out[base] = rem
-                else:
-                    del out[base]
+        # Avoid double-counting 'не более'/'не менее' inside 'более'/'менее', and avoid
+        # false positives when removing the AI cliché 'не только ..., но и ...' or 'впервые в мире'.
+        _subtract("более", len(re.findall(r"\bне\s+более\s+(?:чем\s+)?(?:\d|[a-zA-Zα-ωΑ-Ω])", text, re.I)))
+        _subtract("менее", len(re.findall(r"\bне\s+менее\s+(?:чем\s+)?(?:\d|[a-zA-Zα-ωΑ-Ω])", text, re.I)))
+        _subtract("только/лишь", len(re.findall(r"\bне\s+только\b", text, re.I)))
+        _subtract("впервые", len(re.findall(r"\bвпервые\s+в\s+мире\b", text, re.I)))
+    else:
+        # Avoid double-counting negations and avoid false positives when removing AI clichés
+        # like 'not only ... but also' or 'for the first time'.
+        _subtract("less than", len(re.findall(r"\b(?:not|no)\s+less\s+than\b", text, re.I)))
+        _subtract("only", len(re.findall(r"\bnot\s+only\b", text, re.I)))
+        _subtract("first", len(re.findall(r"\bfor\s+the\s+first\s+time\b", text, re.I)))
     return out
 
 
@@ -456,12 +475,12 @@ def extract_facts(text: str, lang: str = "ru", raw_tex: str = "") -> dict:
     urls = {u.rstrip(".,;:") for u in URL_RE.findall(text)}
     code = set(INLINE_CODE_RE.findall(text))
     if lang == "ru":
-        quotes = {re.sub(r"\s+", " ", q.strip()) for q in QUOTE_RU_RE.findall(text) if len(q.split()) >= 3}
+        quotes = {re.sub(r"\s+", " ", q.strip()) for q in QUOTE_RU_RE.findall(text) if len(q.split()) >= 5}
     else:
         quotes = {
             re.sub(r"\s+", " ", (m.group(1) or m.group(2)).strip())
             for m in QUOTE_EN_RE.finditer(text)
-            if len((m.group(1) or m.group(2)).split()) >= 3
+            if len((m.group(1) or m.group(2)).split()) >= 5
         }
 
     return {
@@ -638,22 +657,32 @@ def run_neural_audit(
 
     try:
         import torch
+        import transformers
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
     except ImportError as exc:
         print(f"Cannot import torch/transformers for --neural: {exc}", file=sys.stderr)
         return {}
 
     all_paras = [p for sec in sections for p in sec.paragraphs]
-    chunks = make_chunks(all_paras, target_chars=1100)
-    total_chars = sum(len(c) for c in chunks) or 1
 
-    def score_text(tok, mdl, ai_idx: int, text: str) -> float:
-        sub_chunks = [text] if len(text) <= 1300 else make_chunks(text.splitlines(), target_chars=1100)
+    def resolve_model_window(mdl) -> tuple[int, int]:
+        max_pos = getattr(mdl.config, "max_position_embeddings", 512) or 512
+        try:
+            max_pos_int = int(max_pos)
+        except (TypeError, ValueError):
+            max_pos_int = 512
+        # Use extended context on ModernBERT/long-context models (capped at 2048 tokens for CPU speed).
+        if max_pos_int >= 2048:
+            return 2048, 4500
+        return min(max_pos_int, 512), 1100
+
+    def score_text(tok, mdl, ai_idx: int, text: str, max_len: int, chunk_chars: int) -> float:
+        sub_chunks = [text] if len(text) <= int(chunk_chars * 1.2) else make_chunks(text.splitlines(), target_chars=chunk_chars)
         probs, weights = [], []
         for ch in sub_chunks:
             if len(ch.strip()) < 30:
                 continue
-            inp = tok(ch, return_tensors="pt", truncation=True, max_length=512)
+            inp = tok(ch, return_tensors="pt", truncation=True, max_length=max_len)
             with torch.no_grad():
                 p_ai = torch.softmax(mdl(**inp).logits, dim=-1)[0, ai_idx].item()
             probs.append(p_ai)
@@ -662,13 +691,13 @@ def run_neural_audit(
             return 0.0
         return sum(p * w for p, w in zip(probs, weights)) / sum(weights)
 
-    def calibrate_ai_idx(tok, mdl) -> int:
+    def calibrate_ai_idx(tok, mdl, max_len: int) -> int:
         inferred = infer_ai_label_index(getattr(mdl.config, "id2label", None))
         if inferred is not None:
             return inferred
         with torch.no_grad():
-            p_ai = torch.softmax(mdl(**tok(s_ai, return_tensors="pt", truncation=True, max_length=512)).logits, dim=-1)[0]
-            p_hu = torch.softmax(mdl(**tok(s_hu, return_tensors="pt", truncation=True, max_length=512)).logits, dim=-1)[0]
+            p_ai = torch.softmax(mdl(**tok(s_ai, return_tensors="pt", truncation=True, max_length=max_len)).logits, dim=-1)[0]
+            p_hu = torch.softmax(mdl(**tok(s_hu, return_tensors="pt", truncation=True, max_length=max_len)).logits, dim=-1)[0]
         return 1 if (p_ai[1] - p_hu[1]) >= (p_ai[0] - p_hu[0]) else 0
 
     selected = [m for m in model_specs if m[0] in model_keys]
@@ -679,19 +708,29 @@ def run_neural_audit(
             tok = AutoTokenizer.from_pretrained(tid or mid, local_files_only=local_only)
             mdl = AutoModelForSequenceClassification.from_pretrained(mid, local_files_only=local_only)
         except Exception as exc:
-            print(f"[SKIP {key}] Failed to load {mid} (local_only={local_only}): {exc}", file=sys.stderr)
+            hint = ""
+            if "modernbert" in (key + mid).lower():
+                hint = f" (ModernBERT requires transformers>=4.48; installed: {getattr(transformers, '__version__', '?')})"
+            print(f"[SKIP {key}] Failed to load {mid} (local_only={local_only}){hint}: {exc}", file=sys.stderr)
             continue
         mdl.eval()
-        ai_idx = calibrate_ai_idx(tok, mdl)
-        c_scores = [score_text(tok, mdl, ai_idx, ch) for ch in chunks]
+        max_len, chunk_chars = resolve_model_window(mdl)
+        chunks = make_chunks(all_paras, target_chars=chunk_chars)
+        total_chars = sum(len(c) for c in chunks) or 1
+        ai_idx = calibrate_ai_idx(tok, mdl, max_len)
+        c_scores = [score_text(tok, mdl, ai_idx, ch, max_len, chunk_chars) for ch in chunks]
         avg_p = sum(sc * len(ch) for ch, sc in zip(chunks, c_scores)) / total_chars
         flagged_chars = sum(len(ch) for ch, sc in zip(chunks, c_scores) if sc >= 0.5)
         pct_flagged = 100.0 * flagged_chars / total_chars
-        sec_scores = [(sec.title, score_text(tok, mdl, ai_idx, "\n".join(sec.paragraphs)), len("\n".join(sec.paragraphs))) for sec in sections]
+        sec_scores = [
+            (sec.title, score_text(tok, mdl, ai_idx, "\n".join(sec.paragraphs), max_len, chunk_chars), len("\n".join(sec.paragraphs)))
+            for sec in sections
+        ]
         for i, p in enumerate(all_paras):
-            results["para_scores"][i][key] = score_text(tok, mdl, ai_idx, p)
+            results["para_scores"][i][key] = score_text(tok, mdl, ai_idx, p, max_len, chunk_chars)
         results["models"][key] = {
             "model_id": mid,
+            "max_len": max_len,
             "mean_p": avg_p,
             "pct_flagged": pct_flagged,
             "flagged_chunks": sum(sc >= 0.5 for sc in c_scores),

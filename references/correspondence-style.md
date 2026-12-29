@@ -1,14 +1,14 @@
 # Correspondence Style: Emails & Chats (RU + EN)
 
-Compact guide for non-paper communication: emails to advisors, reviewers, departments, and colleagues (`--genre email`), plus messenger/chat replies (`--genre chat`). Synthesized from `ilyautov/humanizer-ru` (MIT), `blader/humanizer` v4 §26 (MIT), and `conorbronsdon/avoid-ai-writing` (MIT). **Load only for emails and chats.**
+Compact guide for non-paper communication: emails to advisors, reviewers, departments, and colleagues (`--genre email`), plus messenger/chat replies (`--genre chat`). **Load only for emails and chats.**
 
 ---
 
 ## 1. Business & Academic Email (`--genre email`)
 
 ### What to fix
-- **Put the decision or request first.** Do not re-explain background the recipient already wrote or knows (`blader/humanizer` §26). Keep only the one fact or link that could change their decision.
-- **Action clarity check (`humanizer-ru`):** verify the recipient can tell at a glance **what is requested**, **under what conditions**, and **by when**.
+- **Put the decision or request first.** Do not re-explain background the recipient already wrote or knows. Keep only the one fact or link that could change their decision.
+- **Action clarity check:** verify the recipient can tell at a glance **what is requested**, **under what conditions**, and **by when**.
 - **Strip filler openers & closers:**
   - RU: *«Надеюсь, это письмо застанет вас в добром здравии»*, *«Пишу вам, чтобы сообщить»*, *«Буду рад ответить на любые вопросы»*, *«С нетерпением жду вашего ответа»*.
   - EN: *"I hope this email finds you well"*, *"I am writing to inform you"*, *"Please do not hesitate to reach out"*, *"At your earliest convenience"*.
