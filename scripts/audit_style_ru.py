@@ -40,6 +40,7 @@ from audit_common import (  # noqa: E402
     find_invisible,
     load_document,
     print_fact_lock_diff,
+    run_fast_detect_audit,
     run_neural_audit as _run_neural_audit,
     sent_word_counts,
     strip_tex_comments_and_code,
@@ -337,7 +338,7 @@ def cleanliness_label(score: int) -> str:
     return "сильный ИИ-след / канцелярит"
 
 
-def print_report(path: Path, sections: list[Section], heur: dict, neural: dict | None, top_k: int) -> None:
+def print_report(path: Path, sections: list[Section], heur: dict, neural: dict | None, curvature: dict | None, top_k: int) -> None:
     print(f"\n==================== АУДИТ СТИЛЯ: {path.name} (genre={heur['genre']}) ====================")
     pens = ", ".join(f"{k}=-{v}" for k, v in heur["penalties"].items() if v > 0) or "штрафов нет"
     print(f"Оценка чистоты: {heur['cleanliness']}/100 [{cleanliness_label(heur['cleanliness'])}] ({pens})")
@@ -417,6 +418,15 @@ def print_report(path: Path, sections: list[Section], heur: dict, neural: dict |
             v_str = ", ".join(f"{k}={sc_map[k]:.3f}" for k in keys)
             print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}) | {snip}...")
 
+    if curvature:
+        print(f"\n--- Fast-DetectGPT zero-shot статистика ({curvature['model_id']}, {curvature['tokens']} ток.) ---")
+        print(
+            f"  Кривизна (curvature)={curvature['curvature']:+.2f} | Перплексия (PPL)={curvature['perplexity']:.1f} "
+            "(ниже кривизна и выше PPL -> живее текст)"
+        )
+        for stitle, sc, sp, _ in curvature["sections"]:
+            print(f"    {stitle[:56]:56s} | curv={sc:+.2f} | PPL={sp:.1f}")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -425,6 +435,8 @@ def main() -> int:
     parser.add_argument("--genre", choices=GENRES, default="article", help="Жанровый профиль строгости (article|thesis|report|email|chat)")
     parser.add_argument("--neural", action="store_true", help="Запустить локальные русскоязычные нейроклассификаторы")
     parser.add_argument("--models", default="bert,mini-frida,modernbert", help="Модели через запятую (bert,mini-frida,modernbert,ruatd)")
+    parser.add_argument("--curvature", action="store_true", help="Запустить zero-shot Fast-DetectGPT (кривизна + перплексия)")
+    parser.add_argument("--curvature-model", default="Qwen/Qwen2.5-0.5B", help="Базовая CausalLM для --curvature")
     parser.add_argument("--allow-download", action="store_true", help="Разрешить скачивание моделей из HuggingFace")
     parser.add_argument("--all", action="store_true", help="Не обрезать титульник и список литературы")
     parser.add_argument("--top", type=int, default=8, help="Сколько проблемных абзацев выводить")
@@ -446,11 +458,16 @@ def main() -> int:
         sections, raw, fmt = load_document(fpath, include_all=include_all, default_title="Основной текст", min_para_len=min_len)
         heur = analyze_heuristics(sections, raw, fmt, args.genre)
         neural = run_neural_audit(sections, model_keys, local_only=not args.allow_download) if args.neural else None
-        print_report(fpath, sections, heur, neural, args.top)
-        summaries.append((fpath.name, heur, neural))
+        curvature = (
+            run_fast_detect_audit(sections, model_id=args.curvature_model, local_only=not args.allow_download)
+            if args.curvature
+            else None
+        )
+        print_report(fpath, sections, heur, neural, curvature, args.top)
+        summaries.append((fpath.name, heur, neural, curvature))
 
     if len(summaries) == 2:
-        (n1, h1, ne1), (n2, h2, ne2) = summaries
+        (n1, h1, ne1, cu1), (n2, h2, ne2, cu2) = summaries
         print(f"\n==================== СРАВНЕНИЕ ДО -> ПОСЛЕ ({n1} -> {n2}) ====================")
         print(f"  Оценка чистоты (0-100):     {h1['cleanliness']} -> {h2['cleanliness']} ({h2['cleanliness'] - h1['cleanliness']:+d})")
         c1 = sum(h1["cliche_totals"].values())
@@ -467,6 +484,11 @@ def main() -> int:
                         f"  [{k:10s}] mean P(AI): {m1['mean_p']:.3f} -> {m2['mean_p']:.3f} | "
                         f"чанки>=0.5: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
                     )
+        if cu1 and cu2:
+            print(
+                f"  [Fast-Detect] кривизна: {cu1['curvature']:+.2f} -> {cu2['curvature']:+.2f} | "
+                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f}"
+            )
     return 0
 
 

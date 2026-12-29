@@ -27,6 +27,7 @@ from audit_common import (  # noqa: E402
     find_invisible,
     load_document,
     print_fact_lock_diff,
+    run_fast_detect_audit,
     run_neural_audit as _run_neural_audit,
     sent_word_counts,
     strip_tex_comments_and_code,
@@ -107,8 +108,11 @@ EMAIL_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
 NOVEL_RE = re.compile(r"\bnovel\b", re.I)
 
 DEFAULT_NEURAL_MODELS_EN = [
-    ("modernbert", "rasbt/ai-text-detector-modernbert", None),
+    ("modernbert-raid", "GeorgeDrayson/modernbert-ai-detection-raid-mage", None),
+    ("e5-raid", "MayZhou/e5-small-lora-ai-generated-detector", None),
+    ("radar", "TrustSafeAI/RADAR-Vicuna-7B", None),
     ("fakespot", "fakespot-ai/roberta-base-ai-text-detection-v1", None),
+    ("rasbt", "rasbt/ai-text-detector-modernbert", None),
 ]
 
 GENRE_WEIGHTS_EN = {
@@ -318,7 +322,7 @@ def run_neural_audit_en(sections: list[Section], model_keys: list[str], local_on
     )
 
 
-def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dict | None, top_k: int) -> None:
+def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dict | None, curvature: dict | None, top_k: int) -> None:
     print(f"\n==================== STYLE AUDIT (EN): {path.name} (genre={heur['genre']}) ====================")
     pens = ", ".join(f"{k}=-{v}" for k, v in heur["penalties"].items() if v > 0) or "no penalties"
     print(f"Cleanliness score: {heur['cleanliness']}/100 [{cleanliness_label_en(heur['cleanliness'])}] ({pens})")
@@ -387,6 +391,15 @@ def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dic
                 v_str = ", ".join(f"{k}={sc_map[k]:.3f}" for k in keys)
                 print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}) | {snip}...")
 
+    if curvature:
+        print(f"\n--- Fast-DetectGPT zero-shot stats ({curvature['model_id']}, {curvature['tokens']} tok) ---")
+        print(
+            f"  Curvature={curvature['curvature']:+.2f} | Perplexity (PPL)={curvature['perplexity']:.1f} "
+            "(lower curvature & higher PPL -> more human-like)"
+        )
+        for stitle, sc, sp, _ in curvature["sections"]:
+            print(f"    {stitle[:56]:56s} | curv={sc:+.2f} | PPL={sp:.1f}")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -394,7 +407,9 @@ def main() -> int:
     parser.add_argument("--compare", type=Path, default=None, help="Edited file for BEFORE -> AFTER + Fact Lock diff")
     parser.add_argument("--genre", choices=GENRES, default="article", help="Genre profile (article|thesis|report|email|chat)")
     parser.add_argument("--neural", action="store_true", help="Run optional local English AI-text classifiers")
-    parser.add_argument("--models", default="modernbert,fakespot", help="Comma-separated models (modernbert,fakespot)")
+    parser.add_argument("--models", default="modernbert-raid,e5-raid", help="Comma-separated models (modernbert-raid,e5-raid,radar,fakespot,rasbt)")
+    parser.add_argument("--curvature", action="store_true", help="Run zero-shot Fast-DetectGPT curvature & perplexity check")
+    parser.add_argument("--curvature-model", default="Qwen/Qwen2.5-0.5B", help="Base CausalLM for --curvature")
     parser.add_argument("--allow-download", action="store_true", help="Allow downloading models from HuggingFace")
     parser.add_argument("--all", action="store_true", help="Do not trim title page or references")
     parser.add_argument("--top", type=int, default=8, help="Max flagged paragraphs to print")
@@ -416,11 +431,16 @@ def main() -> int:
         sections, raw, fmt = load_document(fpath, include_all=include_all, default_title="Main text", min_para_len=min_len)
         heur = analyze_heuristics_en(sections, raw, fmt, args.genre)
         neural = run_neural_audit_en(sections, model_keys, local_only=not args.allow_download) if args.neural else None
-        print_report_en(fpath, sections, heur, neural, args.top)
-        summaries.append((fpath.name, heur, neural))
+        curvature = (
+            run_fast_detect_audit(sections, model_id=args.curvature_model, local_only=not args.allow_download)
+            if args.curvature
+            else None
+        )
+        print_report_en(fpath, sections, heur, neural, curvature, args.top)
+        summaries.append((fpath.name, heur, neural, curvature))
 
     if len(summaries) == 2:
-        (n1, h1, ne1), (n2, h2, ne2) = summaries
+        (n1, h1, ne1, cu1), (n2, h2, ne2, cu2) = summaries
         print(f"\n==================== BEFORE -> AFTER ({n1} -> {n2}) ====================")
         print(f"  Cleanliness (0-100):        {h1['cleanliness']} -> {h2['cleanliness']} ({h2['cleanliness'] - h1['cleanliness']:+d})")
         c1 = sum(h1["cliche_totals"].values())
@@ -437,6 +457,11 @@ def main() -> int:
                         f"  [{k:15s}] mean P(AI): {m1['mean_p']:.3f} -> {m2['mean_p']:.3f} | "
                         f"chunks>=0.5: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
                     )
+        if cu1 and cu2:
+            print(
+                f"  [Fast-Detect    ] curvature: {cu1['curvature']:+.2f} -> {cu2['curvature']:+.2f} | "
+                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f}"
+            )
     return 0
 
 

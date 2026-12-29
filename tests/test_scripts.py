@@ -584,6 +584,17 @@ A & B \\
             self.assertIn("штамп-письма=1", r_mail.stdout)
             self.assertIn("дл.тире(—)=1", r_mail.stdout)
 
+        # Verify Fast-DetectGPT helper & CLI flags without requiring torch/transformers.
+        from audit_common import strip_invisible_for_lm
+        import audit_style_en
+        self.assertEqual(strip_invisible_for_lm("a\u200bb\u202fc\ue200d"), "abcd")
+        r_help_ru = run_script("audit_style_ru.py", "--help")
+        r_help_en = run_script("audit_style_en.py", "--help")
+        self.assertIn("--curvature", r_help_ru.stdout)
+        self.assertIn("--curvature", r_help_en.stdout)
+        en_keys = [k for k, _, _ in audit_style_en.DEFAULT_NEURAL_MODELS_EN]
+        self.assertEqual(en_keys[:2], ["modernbert-raid", "e5-raid"])
+
 
 if __name__ == "__main__":
     unittest.main()

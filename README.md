@@ -28,7 +28,7 @@
 | LaTeX `.tex` | Нет | Нет | **`check_latex_preservation.py` (формулы, `verbatim`/`minted`, `%`-комментарии, баланс `{}` и `\begin/\end`)** |
 | Математическая строгость | Нет | Частично | **RU + EN таблицы неэквивалентных пар (`references/math-integrity.md`)** |
 | Невидимые следы и гигиена | Нет | Да | **`ZWSP`, `SHY`, `U+2011`, `U+202F`, bidi, `U+E200..U+E204`, гомоглифы, утечки LaTeX, ноль `—` (`U+2014`)** |
-| Локальные нейроклассификаторы | Нет | Нет | **Опционально `--neural`: RU (`bert`, `mini-frida`, `modernbert`, `ruatd`) и EN (`modernbert`, `fakespot`)** |
+| Локальные нейроклассификаторы и zero-shot | Нет | Нет | **Опционально `--neural` (RU `bert`, `mini-frida`, `modernbert`; EN RAID `modernbert-raid`, `e5-raid`, `radar`) + `--curvature` (Fast-DetectGPT)** |
 | Зависимости базовых скриптов | – | `razdel`, `pymorphy3` | **Ноль сторонних зависимостей (чистый Python 3.10+ stdlib)** |
 
 ---
@@ -108,8 +108,9 @@ python scripts/audit_style_ru.py --input paper.docx --genre article
 python scripts/audit_style_ru.py --input letter.txt --genre email
 python scripts/audit_style_en.py --input reply.txt --genre chat
 
-# Сравнение ДО -> ПОСЛЕ + локальные нейроклассификаторы (при первом запуске добавь --allow-download)
-python scripts/audit_style_ru.py --input paper.docx --compare paper_v2.docx --neural --allow-download
+# Сравнение ДО -> ПОСЛЕ + локальные нейроклассификаторы и Fast-DetectGPT (при первом запуске добавь --allow-download)
+python scripts/audit_style_ru.py --input paper.docx --compare paper_v2.docx --neural --curvature --allow-download
+python scripts/audit_style_en.py --input paper.tex --compare paper_v2.tex --neural --curvature --allow-download
 
 # Сохранность OMML-формул (структурный XML + текст), сносок, рисунков, таблиц и ГОСТ-гигиены (.docx)
 python scripts/check_docx_preservation.py --before paper.docx --after paper_v2.docx
@@ -153,20 +154,24 @@ python scripts/check_latex_preservation.py --before paper.tex --after paper_edit
 
 ---
 
-## Локальные нейроклассификаторы (`--neural`)
+## Локальные нейроклассификаторы (`--neural`) и Fast-DetectGPT (`--curvature`)
 
-Флаг `--neural` опционален и работает на CPU или GPU после однократного кэширования моделей (`--allow-download`). Для ModernBERT используется расширенное окно до 2048 токенов (требуется `transformers>=4.48`); на более старых версиях `transformers` ModernBERT мягко пропускается, а `bert` и `mini-frida` продолжают работать.
+Оба флага опциональны и работают на CPU или GPU после однократного кэширования моделей (`--allow-download`). Для ModernBERT используется расширенное окно до 2048 токенов (требуется `transformers>=5.0` из-за `TokenizersBackend`); на старых версиях `transformers` ModernBERT мягко пропускается, а `bert` и `mini-frida` продолжают работать.
 
-| Язык | Ключ (`--models`) | Модель на Hugging Face | Роль |
+| Язык | Режим / ключ | Модель на Hugging Face | Роль |
 | --- | --- | --- | --- |
-| **RU** | `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Основной быстрый детектор современных LLM |
-| **RU** | `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Компактный детектор линейки `aiw-ru` |
-| **RU** | `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small` с длинным контекстом и низким FP |
-| **RU** | `ruatd` *(опция)* | `orzhan/ruroberta-ruatd-binary` | Старый бенчмарк RuATD (включается вручную через `--models ruatd`) |
-| **EN** | `modernbert` *(default)* | `rasbt/ai-text-detector-modernbert` | `ModernBERT-base` (Apache-2.0, длинный контекст) |
-| **EN** | `fakespot` *(default)* | `fakespot-ai/roberta-base-ai-text-detection-v1` | RoBERTa-детектор для английского |
+| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Быстрый детектор современных LLM (`LLMTrace`) |
+| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Компактный детектор линейки `aiw-ru` (`LLMTrace`) |
+| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small`, 8k контекст, низкий FP (лучшая RU-модель для CPU) |
+| **RU** | `--neural`: `ruatd` *(опция)* | `orzhan/ruroberta-ruatd-binary` | Старый бенчмарк RuATD (включается вручную через `--models ruatd`) |
+| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | `ModernBERT` 8k, обучена на **RAID + MAGE** (низкий FP на научном EN) |
+| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | Лёгкий `e5-small` (127 МБ) на **RAID**, быстрый второй голос на CPU |
+| **EN** | `--neural`: `radar` *(опция)* | `TrustSafeAI/RADAR-Vicuna-7B` | `RoBERTa-large` (IBM), обучена против перефразировщиков (`--models radar`) |
+| **EN** | `--neural`: `fakespot`, `rasbt` *(опция)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Дополнительные модели (включаются вручную через `--models`) |
+| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(по умолчанию)* | **Fast-DetectGPT**: кривизна условных вероятностей и перплексия (независимый от классификаторов статистический слой) |
 
-> **Честная оговорка по EN `--neural`:** англоязычные нейроклассификаторы часто дают высокий уровень ложных срабатываний на коротких (<100 слов) и сжатых научных абзацах. Ориентируйся в первую очередь на детерминированный аудит, Fact Lock и живую вычитку.
+> **Как читать `--curvature` (Fast-DetectGPT):** при сравнении `--compare` падение кривизны (`curv ↓`) и рост перплексии (`PPL ↑`) независимо от BERT-классификаторов подтверждают, что текст стал менее «предсказуемо-машинным».
+> **Оговорка по EN `--neural`:** на сверхкоротких фрагментах (<100 слов) англоязычные детекторы всё равно склонны завышать `P(AI)` – на нормальных разделах (150+ слов) `modernbert-raid` даёт низкий FP. Ориентируйся прежде всего на детерминированный аудит, Fact Lock и живую вычитку.
 
 ---
 

@@ -24,7 +24,7 @@ It strips AI clichés, bureaucratese, calques, and boilerplate while **strictly 
   - **Two-sided Fact Lock (`--compare`):** flags both *lost* and *added* citations (including LaTeX `\cite{}` keys), years, percents, decimals, quantities with units, URLs, inline code, quotes, and changed math/certainty qualifiers (RU + EN).
   - **Hygiene forensics:** catches `ZWSP`, `SHY`, `U+2011`, `NNBSP (U+202F)`, bidi controls, ChatGPT invisible citation markers (`U+E200..U+E204`), mixed Cyrillic/Latin homoglyphs, and stray LaTeX leaks.
   - **Rhythm & punctuation:** burstiness CV, anti-staccato detection (disabled in `chat`), repeated sentence openers, overlong clause-stacked sentences, and zero-tolerance em-dash (`—` U+2014) ban.
-  - **Optional `--neural` local classifiers:** RU (`bert`, `mini-frida`, `modernbert`, optional `ruatd`) and EN (`modernbert`, `fakespot`), using extended context (up to 2048 tokens) on ModernBERT models.
+  - **Optional `--neural` & `--curvature` (Fast-DetectGPT):** local classifiers for RU (`bert`, `mini-frida`, `modernbert`; optional `ruatd`) and EN RAID-trained models (`modernbert-raid`, `e5-raid`; optional `radar`, `fakespot`, `rasbt`), plus zero-shot Fast-DetectGPT conditional probability curvature & perplexity (`Qwen/Qwen2.5-0.5B`).
 - **DOCX & LaTeX integrity:** [`check_docx_preservation.py`](scripts/check_docx_preservation.py) verifies **structural XML** of `m:oMath` equations (catching `x^2` vs `x_2` or broken fractions), footnotes, drawings, tables, citations, two-sided Fact Lock, and B&W GOST styling (pass `--no-gost` for IEEE/ACM/Nature templates). [`check_latex_preservation.py`](scripts/check_latex_preservation.py) guards math environments, verbatim/code blocks, citations, and brace/environment balance.
 - **Strict Editing Contract:** `no-op` idempotence, max 2 editing passes, `REWORDABLE` vs `HOLLOW` triage, `Never inject these`, no fabricated BibTeX, no PDF-to-Word conversion, cold-read review, severity triage (`CRITICAL → MAJOR → MINOR → SUGGESTION`), and honest `Verification` reporting.
 
@@ -72,8 +72,8 @@ python scripts/audit_style_ru.py --input examples/before.txt --compare examples/
 python scripts/audit_style_en.py --input email.txt --genre email
 python scripts/audit_style_ru.py --input chapter1.docx --genre thesis
 
-# Optional local neural audit (add --allow-download on first run)
-python scripts/audit_style_ru.py --input paper.docx --compare paper_v2.docx --neural --allow-download
+# Optional local neural + Fast-DetectGPT curvature audit (add --allow-download on first run)
+python scripts/audit_style_en.py --input paper.tex --compare paper_v2.tex --neural --curvature --allow-download
 
 # Verify DOCX / LaTeX integrity (add --no-gost for IEEE/ACM/Nature templates)
 python scripts/check_docx_preservation.py --before paper.docx --after paper_v2.docx --no-gost
@@ -106,20 +106,23 @@ Sample output (EN):
 
 ---
 
-## Optional `--neural` Classifiers
+## Optional `--neural` Classifiers & `--curvature` (Fast-DetectGPT)
 
-Requires `pip install -r requirements-neural.txt` (`transformers>=4.48` for ModernBERT).
+Requires `pip install -r requirements-neural.txt` (`transformers>=5.0` for ModernBERT `TokenizersBackend`).
 
-| Language | Key (`--models`) | Hugging Face Model | Notes |
+| Language | Mode / Key | Hugging Face Model | Notes |
 | --- | --- | --- | --- |
-| **RU** | `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Fast modern RU LLM detector |
-| **RU** | `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Compact `aiw-ru` classifier |
-| **RU** | `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small`, long context (up to 2048 tok in script) |
-| **RU** | `ruatd` *(optional)* | `orzhan/ruroberta-ruatd-binary` | Legacy RuATD model (opt-in via `--models ruatd`) |
-| **EN** | `modernbert` *(default)* | `rasbt/ai-text-detector-modernbert` | `ModernBERT-base` (Apache-2.0) |
-| **EN** | `fakespot` *(default)* | `fakespot-ai/roberta-base-ai-text-detection-v1` | RoBERTa EN detector |
+| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Fast modern RU LLM detector (`LLMTrace`) |
+| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Compact `aiw-ru` classifier (`LLMTrace`) |
+| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small`, long context (up to 2048 tok in script), low FP |
+| **RU** | `--neural`: `ruatd` *(optional)* | `orzhan/ruroberta-ruatd-binary` | Legacy RuATD model (opt-in via `--models ruatd`) |
+| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | `ModernBERT` 8k trained on **RAID + MAGE** (low FP on academic EN) |
+| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | Lightweight `e5-small` (127 MB) trained on **RAID**, fast on CPU |
+| **EN** | `--neural`: `radar` *(optional)* | `TrustSafeAI/RADAR-Vicuna-7B` | Adversarial `RoBERTa-large` trained against paraphrasers (`--models radar`) |
+| **EN** | `--neural`: `fakespot`, `rasbt` *(optional)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Additional opt-in classifiers via `--models` |
+| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(default)* | **Fast-DetectGPT**: conditional probability curvature & perplexity (classifier-independent signal) |
 
-> **Note on EN `--neural`:** English neural AI detectors have a high false-positive rate on short (<100 words) or dense academic abstracts. Treat both neural scores and the 0–100 heuristic score as diagnostics, never as a target or guarantee.
+> **Note:** On very short excerpts (<100 words), English neural detectors still over-flag; on full paragraphs/sections (150+ words), `modernbert-raid` keeps false positives low. Pair `--neural` with `--curvature` (`curv ↓`, `PPL ↑` in `--compare`) and always treat scores as diagnostics, never as a target or guarantee.
 
 ---
 

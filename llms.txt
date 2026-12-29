@@ -19,6 +19,6 @@
 - `references/correspondence-style.md`: RU + EN email and chat guidance.
 - `references/math-integrity.md`: RU + EN non-equivalent math/quantifier pairs and notation consistency.
 - `references/docx-workflow.md` / `references/latex-workflow.md`: Safe `.docx` XML and `.tex` editing workflows.
-- `scripts/audit_common.py`: Shared stdlib core (two-sided Fact Lock for lost & added facts + math/certainty qualifiers, invisible Unicode, homoglyphs, staccato, repeated openers, long-context `--neural` runner).
-- `scripts/audit_style_ru.py` / `scripts/audit_style_en.py`: RU (`bert`, `mini-frida`, `modernbert`; optional `ruatd`) and EN (`modernbert`, `fakespot`) offline scanners (`--genre article|thesis|report|email|chat`).
+- `scripts/audit_common.py`: Shared stdlib core (two-sided Fact Lock for lost & added facts + math/certainty qualifiers, invisible Unicode, homoglyphs, staccato, repeated openers, long-context `--neural` runner, and zero-shot Fast-DetectGPT `--curvature`).
+- `scripts/audit_style_ru.py` / `scripts/audit_style_en.py`: RU (`bert`, `mini-frida`, `modernbert`; optional `ruatd`) and EN RAID-trained (`modernbert-raid`, `e5-raid`; optional `radar`, `fakespot`, `rasbt`) offline scanners plus `--curvature` (`Qwen/Qwen2.5-0.5B`) across `--genre article|thesis|report|email|chat`.
 - `scripts/check_docx_preservation.py` / `scripts/check_latex_preservation.py`: Zero-dependency preservation (structural `m:oMath` XML, footnotes, tables, citations) and B&W GOST checks (`--no-gost` for non-GOST templates).

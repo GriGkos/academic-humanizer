@@ -9,6 +9,7 @@ hygiene checks, rhythm/staccato/opener metrics, and unified reporting helpers.
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -710,7 +711,7 @@ def run_neural_audit(
         except Exception as exc:
             hint = ""
             if "modernbert" in (key + mid).lower():
-                hint = f" (ModernBERT requires transformers>=4.48; installed: {getattr(transformers, '__version__', '?')})"
+                hint = f" (ModernBERT requires transformers>=5.0 for TokenizersBackend; installed: {getattr(transformers, '__version__', '?')})"
             print(f"[SKIP {key}] Failed to load {mid} (local_only={local_only}){hint}: {exc}", file=sys.stderr)
             continue
         mdl.eval()
@@ -738,3 +739,95 @@ def run_neural_audit(
             "sections": sec_scores,
         }
     return results
+
+
+def strip_invisible_for_lm(text: str) -> str:
+    """Remove zero-width/invisible markers before LM tokenization so they do not inflate perplexity."""
+    for ch in INVISIBLE_CHARS:
+        if ch in text:
+            text = text.replace(ch, "")
+    return text
+
+
+def run_fast_detect_audit(
+    sections: list[Section],
+    model_id: str = "Qwen/Qwen2.5-0.5B",
+    local_only: bool = True,
+) -> dict:
+    """Zero-shot Fast-DetectGPT conditional probability curvature & perplexity audit (CPU or GPU).
+
+    Computes curvature d(x, p) = (log p(x) - E[log p]) / sqrt(Var[log p]) in a single forward pass
+    per chunk (Bao et al., ICLR 2024). Higher curvature and lower perplexity indicate more
+    LLM-like predictable sampling; compare BEFORE -> AFTER for a classifier-independent signal.
+    """
+    import sys
+
+    try:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+    except ImportError as exc:
+        print(f"Cannot import torch/transformers for --curvature: {exc}", file=sys.stderr)
+        return {}
+
+    try:
+        tok = AutoTokenizer.from_pretrained(model_id, local_files_only=local_only)
+        try:
+            mdl = AutoModelForCausalLM.from_pretrained(model_id, local_files_only=local_only, dtype=torch.float32)
+        except TypeError:
+            mdl = AutoModelForCausalLM.from_pretrained(model_id, local_files_only=local_only, torch_dtype=torch.float32)
+    except Exception as exc:
+        print(f"[SKIP curvature] Failed to load {model_id} (local_only={local_only}): {exc}", file=sys.stderr)
+        return {}
+    mdl.eval()
+
+    def score_span(text: str) -> tuple[float, float, int]:
+        clean = strip_invisible_for_lm(text).strip()
+        if len(clean) < 40:
+            return 0.0, 0.0, 0
+        sub_chunks = [clean] if len(clean) <= 1800 else make_chunks(clean.splitlines(), target_chars=1500)
+        curvs, ppls, weights = [], [], []
+        for ch in sub_chunks:
+            if len(ch.strip()) < 40:
+                continue
+            inp = tok(ch, return_tensors="pt", truncation=True, max_length=512)
+            input_ids = inp["input_ids"]
+            n_tok = int(input_ids.shape[1]) - 1
+            if n_tok < 8:
+                continue
+            with torch.no_grad():
+                logits = mdl(input_ids).logits[:, :-1, :].float()
+                labels = input_ids[:, 1:].unsqueeze(-1)
+                log_probs = torch.log_softmax(logits, dim=-1)
+                probs = torch.exp(log_probs)
+                token_ll = log_probs.gather(-1, labels).squeeze(-1)
+                mean_ll = (probs * log_probs).sum(dim=-1)
+                var_ll = (probs * (log_probs ** 2)).sum(dim=-1) - mean_ll ** 2
+                var_sum = var_ll.sum().clamp_min(1e-8)
+                curv = ((token_ll.sum() - mean_ll.sum()) / torch.sqrt(var_sum)).item()
+                ppl = math.exp(min(20.0, -token_ll.mean().item()))
+            curvs.append(curv)
+            ppls.append(ppl)
+            weights.append(n_tok)
+        if not weights:
+            return 0.0, 0.0, 0
+        tot = sum(weights)
+        avg_c = sum(c * w for c, w in zip(curvs, weights)) / tot
+        avg_p = sum(p * w for p, w in zip(ppls, weights)) / tot
+        return avg_c, avg_p, tot
+
+    all_text = "\n".join(p for sec in sections for p in sec.paragraphs)
+    doc_curv, doc_ppl, doc_toks = score_span(all_text)
+    if doc_toks == 0:
+        return {}
+    sec_scores = []
+    for sec in sections:
+        sc, sp, st = score_span("\n".join(sec.paragraphs))
+        if st > 0:
+            sec_scores.append((sec.title, sc, sp, st))
+    return {
+        "model_id": model_id,
+        "curvature": doc_curv,
+        "perplexity": doc_ppl,
+        "tokens": doc_toks,
+        "sections": sec_scores,
+    }
