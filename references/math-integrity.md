@@ -1,6 +1,6 @@
 # Неприкосновенность математического содержания
 
-Цель файла — защитить научный смысл при языковой редактуре. Проверка на уровне строк и XML не гарантирует математическую эквивалентность.
+Цель файла – защитить научный смысл при языковой редактуре. Проверка на уровне строк и XML не гарантирует математическую эквивалентность.
 
 ## Не меняй границы истинности
 
@@ -27,7 +27,7 @@
 - Различай сам математический объект и его изображение/проекцию.
 - Не заменяй точную формулировку теоремы только геометрической аналогией.
 - Не добавляй к формуле условия или интерпретацию, которые не следуют из исходника. Когда не уверен, воздержись и укажи неопределённость.
-- **Сверяй обозначения сквозь весь текст** (основной текст, подписи рисунков, таблицы и сноски): если в разделе 2 переменная названа $\zeta$, а в сноске 2 осталась старая буква $h$, или в формуле (2) стоит $\tilde{\rho}_{\text{destr}}$, а под ней расшифровывается другой символ — отметь это в отчёте отдельно (не правь молча без согласования, если причина не очевидна).
+- **Сверяй обозначения сквозь весь текст** (основной текст, подписи рисунков, таблицы и сноски): если в разделе 2 переменная названа $\zeta$, а в сноске 2 осталась старая буква $h$, или в формуле (2) стоит $\tilde{\rho}_{\text{destr}}$, а под ней расшифровывается другой символ, отметь это в отчёте отдельно (не правь молча без согласования, если причина не очевидна).
 
 ## Доказательства и ссылки
 
@@ -49,3 +49,20 @@
 6. Нет ли новых, не подтверждённых источником утверждений?
 
 Если какое-то равенство не получается проверить, сообщи об этом. Не называй его «очевидным».
+
+## English Non-Equivalent Pairs (Quick Reference)
+
+When editing English mathematical or empirical prose, keep these distinctions exact (never soften or strengthen them):
+
+- *there exists* vs *for all* (and quantifier order: $\forall [a,b]\,\exists \Omega_{a,b}$ vs $\exists \Omega_0\,\forall [a,b]$);
+- *almost surely* / *almost everywhere*, *in probability*, *in $L^2$*, and *in distribution*;
+- *at most* vs *strictly less than*; *at least* vs *strictly greater than*;
+- *non-negative* vs *positive*;
+- *locally* vs *globally*; *sufficiently small* vs *arbitrarily small*;
+- *may / suggests / is consistent with* vs *proves / establishes / guarantees*;
+- *necessary condition* vs *necessary and sufficient condition* (*iff*);
+- *stable* vs *asymptotically stable*;
+- *generic* vs *for all maps*;
+- *statistically significant* (requires a test and p-value/CI) vs *larger / higher*.
+
+Never fabricate citations, equations, numerical bounds, or BibTeX entries. Keep symbols consistent across prose, captions, tables, and footnotes.

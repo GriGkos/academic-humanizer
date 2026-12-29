@@ -1,0 +1,7 @@
+INTRODUCTION
+
+This deep learning classifier handles tabular prediction [1, 2]. In 2024, the error dropped by 12.5% to 3.4 ms, which may indicate local stability. The remaining experiments span multiple setups, without naming datasets or baselines.
+
+CONCLUSION
+
+The reported result is a 12.5% error reduction down to 3.4 ms for tabular prediction [1, 2].

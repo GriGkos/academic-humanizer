@@ -294,6 +294,155 @@ A & B \\
             self.assertIn("Обнаружены цветные заголовки или декоративные врезки", r_slop.stdout)
             self.assertIn("tcolorbox", r_slop.stdout)
 
+    def test_audit_en_examples_before_after(self) -> None:
+        res = run_script(
+            "audit_style_en.py",
+            "--input", str(EXAMPLES / "en_before.txt"),
+            "--compare", str(EXAMPLES / "en_after.txt"),
+            "--genre", "article",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = res.stdout
+        self.assertIn("ai-vocab", out)
+        self.assertIn("significance-hype", out)
+        self.assertIn("shallow-ing", out)
+        self.assertIn("copula-avoidance", out)
+        self.assertIn("NNBSP(U+202F)=1", out)
+        self.assertIn("GPT_CITE(U+E200)=1", out)
+        self.assertIn("homoglyphs=1", out)
+        self.assertIn("Em-dashes — (U+2014):       4 -> 0", out)
+        self.assertIn("All citations (2), years (1), % (1), and decimals (2) preserved.", out)
+
+    def test_fact_lock_added_facts_and_qualifiers_ru_en(self) -> None:
+        ru_before = "В 2023 году метод может локально снизить ошибку не более чем на 4,5% при 12 мс [1]."
+        ru_after = "В 2023 году метод снижает ошибку на 4,5% (улучшение в 2025 году до 9,1%) при 12 мс [1, 2]."
+        en_before = "In 2023, the model may locally reduce latency by at most 4.5% to 12 ms [1]."
+        en_after = "In 2023, the model proves a 4.5% reduction to 15 ms and adds 9.1% gain [1, 2]."
+
+        with tempfile.TemporaryDirectory() as td:
+            rb, ra = Path(td) / "rb.txt", Path(td) / "ra.txt"
+            eb, ea = Path(td) / "eb.txt", Path(td) / "ea.txt"
+            rb.write_text(ru_before, encoding="utf-8")
+            ra.write_text(ru_after, encoding="utf-8")
+            eb.write_text(en_before, encoding="utf-8")
+            ea.write_text(en_after, encoding="utf-8")
+
+            r_ru = run_script("audit_style_ru.py", "--input", str(rb), "--compare", str(ra), "--genre", "thesis")
+            self.assertEqual(r_ru.returncode, 0, r_ru.stderr)
+            self.assertIn("добавлены (проверь на отсебятину)", r_ru.stdout)
+            self.assertIn("Оговорки/кванторы изменились", r_ru.stdout)
+            self.assertIn("локально", r_ru.stdout)
+            self.assertIn("не более", r_ru.stdout)
+
+            r_en = run_script("audit_style_en.py", "--input", str(eb), "--compare", str(ea), "--genre", "thesis")
+            self.assertEqual(r_en.returncode, 0, r_en.stderr)
+            self.assertIn("added (verify source)", r_en.stdout)
+            self.assertIn("Quantities w/ units", r_en.stdout)
+            self.assertIn("Math/certainty qualifiers changed", r_en.stdout)
+            self.assertIn("may/might/could", r_en.stdout)
+            self.assertIn("at most", r_en.stdout)
+            self.assertIn("prove", r_en.stdout)
+
+    def test_invisible_markers_staccato_and_correspondence_genres(self) -> None:
+        staccato_ru = "Результат точный. Ошибка падает. Метод работает. Причём стабильно."
+        email_ru = "Здравствуйте! Надеюсь, это письмо застанет вас в добром здравии. Пишу вам, чтобы уточнить срок сдачи ВКР до 24 мая. С нетерпением жду ответа."
+        invisible_en = "Normal sentence with narrow space\u202fhere, bidi\u202emark, and ChatGPT cite\ue201 end."
+
+        with tempfile.TemporaryDirectory() as td:
+            ps = Path(td) / "staccato.txt"
+            pe = Path(td) / "email.txt"
+            pi = Path(td) / "inv.txt"
+            ps.write_text(staccato_ru, encoding="utf-8")
+            pe.write_text(email_ru, encoding="utf-8")
+            pi.write_text(invisible_en, encoding="utf-8")
+
+            r_art = run_script("audit_style_ru.py", "--input", str(ps), "--genre", "article")
+            self.assertEqual(r_art.returncode, 0, r_art.stderr)
+            self.assertIn("рваный-ритм", r_art.stdout)
+
+            r_chat = run_script("audit_style_ru.py", "--input", str(ps), "--genre", "chat")
+            self.assertEqual(r_chat.returncode, 0, r_chat.stderr)
+            self.assertNotIn("рваный-ритм", r_chat.stdout)
+
+            r_mail = run_script("audit_style_ru.py", "--input", str(pe), "--genre", "email")
+            self.assertEqual(r_mail.returncode, 0, r_mail.stderr)
+            self.assertIn("штамп-письма", r_mail.stdout)
+
+            r_inv = run_script("audit_style_en.py", "--input", str(pi), "--genre", "article")
+            self.assertEqual(r_inv.returncode, 0, r_inv.stderr)
+            self.assertIn("NNBSP(U+202F)=1", r_inv.stdout)
+            self.assertIn("RLO(U+202E)=1", r_inv.stdout)
+            self.assertIn("GPT_CITE(U+E201)=1", r_inv.stdout)
+
+    def test_reviewer_regressions(self) -> None:
+        tex_comments = (
+            "\\documentclass{article}\n\\begin{document}\n"
+            "% comment with --- dash\n"
+            "\\begin{verbatim}\na --- b\n\\end{verbatim}\n"
+            "Normal sentence --- with one prose em-dash.\n"
+            "\\end{document}\n"
+        )
+        en_edge = "Great question! Fundamentally, this holds across setups. I am writing to follow up on Table 2."
+        ru_units_b = "Разница составила 2,5 п.п. при задержке 12 мс, а слово oна содержит гомоглиф."
+        ru_units_a = "Разница составила 3,0 п.п. при задержке 15 мс, а слово она исправлено."
+        ru_chat = "Надеюсь, это письмо застанет вас в добром здравии. Конечно! Вот вариант ответа."
+
+        with tempfile.TemporaryDirectory() as td:
+            pt = Path(td) / "dash.tex"
+            pe = Path(td) / "edge.txt"
+            pub, pua = Path(td) / "ub.txt", Path(td) / "ua.txt"
+            pc = Path(td) / "chat.txt"
+            pt.write_text(tex_comments, encoding="utf-8")
+            pe.write_text(en_edge, encoding="utf-8")
+            pub.write_text(ru_units_b, encoding="utf-8")
+            pua.write_text(ru_units_a, encoding="utf-8")
+            pc.write_text(ru_chat, encoding="utf-8")
+
+            r_tex = run_script("audit_style_en.py", "--input", str(pt), "--genre", "article")
+            self.assertEqual(r_tex.returncode, 0, r_tex.stderr)
+            self.assertIn("em-dash(—)=1", r_tex.stdout)
+
+            r_en = run_script("audit_style_en.py", "--input", str(pe), "--genre", "email")
+            self.assertEqual(r_en.returncode, 0, r_en.stderr)
+            self.assertIn("chatbot-artifact=1", r_en.stdout)
+            self.assertIn("sayings-deep=1", r_en.stdout)
+            self.assertIn("email-cliche=1", r_en.stdout)
+
+            r_u = run_script("audit_style_ru.py", "--input", str(pub), "--compare", str(pua), "--genre", "article")
+            self.assertEqual(r_u.returncode, 0, r_u.stderr)
+            self.assertIn("гомоглифы=1 (oна)", r_u.stdout)
+            self.assertIn("Величины с ед.", r_u.stdout)
+            self.assertIn("2.5 п.п.", r_u.stdout)
+            self.assertIn("12 мс", r_u.stdout)
+
+            r_c = run_script("audit_style_ru.py", "--input", str(pc), "--genre", "chat")
+            self.assertEqual(r_c.returncode, 0, r_c.stderr)
+            self.assertIn("артефакт-чатбота=1", r_c.stdout)
+            self.assertNotIn("штамп-письма", r_c.stdout)
+
+    def test_round3_edge_cases(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import extract_qualifiers, infer_ai_label_index, strip_tex_comments_and_code
+
+        self.assertEqual(extract_qualifiers("в регионе более 10 случаев", lang="ru"), {"более": 1})
+        self.assertEqual(extract_qualifiers("при длине менее 3 м", lang="ru"), {"менее": 1})
+        self.assertEqual(extract_qualifiers("не  более 5", lang="ru"), {"не более": 1})
+        self.assertEqual(extract_qualifiers("не\u00a0\u00a0менее 5", lang="ru"), {"не менее": 1})
+        self.assertEqual(extract_qualifiers("не более 5 и более 2", lang="ru"), {"не более": 1, "более": 1})
+
+        self.assertEqual(infer_ai_label_index({0: "non-ai", 1: "ai"}), 1)
+        self.assertEqual(infer_ai_label_index({0: "not ai", 1: "ai"}), 1)
+        self.assertEqual(infer_ai_label_index({0: "plain_text", 1: "generated"}), 1)
+        self.assertEqual(infer_ai_label_index({0: "domain_human", 1: "domain_ai"}), 1)
+        self.assertEqual(infer_ai_label_index({0: "human (not ai)", 1: "ai"}), 1)
+        self.assertEqual(infer_ai_label_index({0: "LABEL_0", 1: "LABEL_1"}), None)
+        self.assertEqual(infer_ai_label_index({"0": "Human", "1": "ChatGPT"}), 1)
+
+        tex = r"\begin{document}before \verb|100% ok| middle $x$ after\end{document}"
+        cleaned = strip_tex_comments_and_code(tex)
+        self.assertIn("middle", cleaned)
+        self.assertIn("after", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()
