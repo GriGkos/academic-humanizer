@@ -3,6 +3,7 @@ __pycache__/
 *$py.class
 .venv/
 .venv-neural/
+.venv-neural-arm64/
 venv/
 .DS_Store
 Thumbs.db

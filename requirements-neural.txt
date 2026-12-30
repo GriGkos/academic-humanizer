@@ -1,4 +1,4 @@
-# Optional dependencies — only needed if you pass `--neural` or `--curvature` (Fast-DetectGPT)
+# Optional dependencies — only needed if you pass `--neural`, `--curvature`, or `--binoculars`
 # to scripts/audit_style_ru.py or scripts/audit_style_en.py.
 # The core 0-100 style scanners, Fact Lock, and DOCX/LaTeX preservation checkers use Python 3.10+ stdlib only.
 # transformers>=5.0 is required for ModernBERT TokenizersBackend checkpoints (bert/mini-frida/ruatd also work on older versions).

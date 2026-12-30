@@ -21,6 +21,7 @@ Runs two complementary passes:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import statistics
 import sys
@@ -31,8 +32,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_common import (  # noqa: E402
     GENRES,
     LATEX_LEAK_RE,
+    UNICODE_WORD_RE,
     Section,
+    compute_mattr,
+    count_forced_triads,
     count_long_sentences,
+    count_mini_conclusions,
     count_repeated_sent_openers,
     count_staccato_runs,
     extract_facts,
@@ -43,7 +48,6 @@ from audit_common import (  # noqa: E402
     run_fast_detect_audit,
     run_neural_audit as _run_neural_audit,
     sent_word_counts,
-    strip_tex_comments_and_code,
 )
 
 # (category, regex, weight)
@@ -55,19 +59,19 @@ AI_PATTERNS: list[tuple[str, re.Pattern[str], float]] = [
         r"\b(?:таким образом,?\s+можно сделать вывод|подводя итог(?:и)?|провед[её]нн\w+\s+(?:исследование|рассмотрение|анализ)\s+позволяет\s+(?:сделать|подвести)|дальнейшие исследования откроют новые горизонты)\b", re.I
     ), 2.2),
     ("псевдозначимость", re.compile(
-        r"\b(?:в современном мире|на сегодняшний день|в современных условиях|имеет первостепенное значение|играет (?:ключевую|важнейшую|решающую) роль|фундаментальное значение|мощный инструмент|уникальн\w+\s+(?:возможност\w+|методологическ\w+)|исключительно актуальн\w+|ключевая веха)\b", re.I
+        r"\b(?:в современном мире|на сегодняшний день|в современных условиях|в стремительно развивающемся мире|фундаментальн\w+\s+прорыв\w*|имеет первостепенное значение|играет (?:ключевую|важнейшую|решающую) роль|фундаментальное значение|мощный инструмент|уникальн\w+\s+(?:возможност\w+|методологическ\w+)|исключительно актуальн\w+|ключевая веха)\b", re.I
     ), 2.0),
     ("англ-калька", re.compile(
         r"\b(?:глубоко погрузиться|ландшафт исследований|цифров\w+\s+ландшафт|проливает свет на|служит свидетельством|навигаци\w+\s+по\s+сложност|бесшовн\w+\s+интеграци|критически важно|выходит далеко за рамки|невозможно переоценить|переоценить сложно|привносит ясность|в конечном сч[её]те|в конце концов)\b", re.I
     ), 1.8),
     ("избегание-связки", re.compile(
-        r"\b(?:выступает в качестве|служит инструментом|является одним из основных инструментов|представляет собой\s+(?:мощный|уникальный|ключевой|важный|методологическ\w+)|служит наглядной иллюстрацией|имеет место быть)\b", re.I
+        r"\b(?:выступает в качестве|служит инструментом|является (?:одним из основных инструментов|важным фактором)|представляет собой\s+(?:мощный|уникальный|ключевой|важный|методологическ\w+|систему|метод|процесс)|служит наглядной иллюстрацией|имеет место быть)\b", re.I
     ), 1.5),
     ("канцелярит", re.compile(
         r"\b(?:в рамках данного|в контексте данного|в целях повышения|осуществляется\s+(?:проведение|выполнение|анализ|оценка|расч[её]т)|производится\s+(?:осуществление|выполнение|проведение)|в соответствии с вышеизложенным)\b", re.I
     ), 1.5),
     ("дееприч-хвост", re.compile(
-        r",\s+(?:тем самым\s+)?(?:подч[её]ркивая|обеспечивая|демонстрируя|отражая|свидетельствуя|создавая|формируя)\s+(?:важность|значимость|более глубокое|общую эффективность|комплексн\w+)[^.!?]{0,70}[.!?]", re.I
+        r",\s+(?:тем самым\s+)?(?:подч[её]ркивая|обеспечивая|демонстрируя|отражая|свидетельствуя|создавая|формируя)\s+(?:важность|значимость|более глубокое|общую эффективность|комплексн\w+)[^.!?]{0,70}[.!?]|,\s+что\s+свидетельствует\s+о\s+значимости", re.I
     ), 1.8),
     ("параллелизм", re.compile(
         r"\b(?:не только\b[^.!?;]{3,90}\bно и|не просто\b[^.!?;]{3,70}\bа\b|не столько\b[^.!?;]{3,70}\bсколько)\b", re.I
@@ -82,7 +86,7 @@ AI_PATTERNS: list[tuple[str, re.Pattern[str], float]] = [
         r"\b(?:ниже представлен\w*|давайте рассмотрим|надеюсь,?\s+это поможет|конечно!\s*вот|вот вариант|отличный вопрос|простыми словами|иными словами,?\s+проще говоря|грубо говоря)\b", re.I
     ), 1.6),
     ("расплывчатая-атрибуция", re.compile(
-        r"\b(?:ряд исследователей отмечает|многие авторы указывают|эксперты сходятся во мнении)\b(?![^.!?]{0,60}\[\d)", re.I
+        r"\b(?:ряд исследователей отмечает|многие авторы указывают|эксперты сходятся во мнении|как показывает практика)\b(?![^.!?]{0,60}\[\d)", re.I
     ), 1.4),
     ("пустой-усилитель", re.compile(
         r"\b(?:всесторонн\w+\s+эксперимент\w*|исчерпывающ\w+\s+анализ\w*|широк\w+\s+спектр\w+|многочисленн\w+\s+исследовани\w*)\b", re.I
@@ -153,7 +157,7 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
     plain_paras = [p for _, p in all_paras]
     all_text = "\n".join(plain_paras)
     total_chars = len(all_text)
-    total_words = len(re.findall(r"[А-Яа-яЁёA-Za-z0-9]+", all_text))
+    total_words = len(UNICODE_WORD_RE.findall(all_text))
     k_words = max(total_words / 1000.0, 0.3)
 
     all_lens = sent_word_counts(all_text)
@@ -190,7 +194,7 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
             weighted_cliche_sum += 0.8 * len(gc_hits)
             cliche_totals["родительная-цепочка"] = cliche_totals.get("родительная-цепочка", 0) + len(gc_hits)
             reasons.append(f"родительная-цепочка ({len(gc_hits)})")
-        em_hits = p.count("\u2014")
+        em_hits = p.count("\u2014") + (len(re.findall(r"(?<!-)---(?!-)", p)) if fmt == "tex" else 0)
         if em_hits:
             score += 1.2 * em_hits
             cliche_totals["длинное-тире(—)"] = cliche_totals.get("длинное-тире(—)", 0) + em_hits
@@ -232,8 +236,12 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
 
     em_dash_count, dash_per_kc, paren_per_kc = count_math_aware_punctuation(plain_paras, total_chars)
     if fmt == "tex":
-        em_dash_count += len(re.findall(r"(?<!-)---(?!-)", strip_tex_comments_and_code(raw_text)))
-    bold_leads = sum(1 for p in plain_paras if re.match(r"^(?:[-–•*]|\d+\.)\s+\*\*[^*]{2,45}\*\*\s*[:—–-]", p))
+        em_dash_count += sum(len(re.findall(r"(?<!-)---(?!-)", p)) for p in plain_paras)
+    bold_leads = sum(
+        1 for p in plain_paras if re.match(r"^(?:[-–•*]|\d+\.)\s+\*\*[^*]{2,45}(?:[:—–-]\*\*|\*\*\s*[:—–-])", p)
+    )
+    if bold_leads > 2:
+        cliche_totals["жирные-зачины-списка"] = bold_leads
 
     sec_reports = []
     for sec in sections:
@@ -256,7 +264,7 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
             )
         )
 
-    inv_found = find_invisible(raw_text)
+    inv_found = find_invisible(all_text)
     homoglyphs = find_homoglyphs(all_text)
     double_spaces = len(re.findall(r" {2,}", all_text))
     latex_leaks = len(LATEX_LEAK_RE.findall(all_text)) if fmt != "tex" else 0
@@ -278,12 +286,16 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
     pen_bold = min(6.0, max(0, bold_leads - 2) * 1.5)
     pen_hyg = min(15.0, (len(homoglyphs) * 4.0) + (sum(inv_found.values()) * 1.5) + (latex_leaks * 3.0) + min(3.0, double_spaces * 0.5))
 
-    cleanliness = max(
-        0,
-        min(
-            100,
-            round(100.0 - (pen_cliche + pen_danny + pen_em_dash + pen_dash + pen_paren + pen_cv + pen_staccato + pen_bold + pen_hyg)),
-        ),
+    cleanliness = (
+        0
+        if total_words == 0
+        else max(
+            0,
+            min(
+                100,
+                round(100.0 - (pen_cliche + pen_danny + pen_em_dash + pen_dash + pen_paren + pen_cv + pen_staccato + pen_bold + pen_hyg)),
+            ),
+        )
     )
 
     return {
@@ -302,6 +314,9 @@ def analyze_heuristics(sections: list[Section], raw_text: str, fmt: str, genre: 
         "sent_count": len(all_lens),
         "mean_sent_words": mean_len,
         "burstiness_cv": cv_len,
+        "mattr": compute_mattr(all_text),
+        "triads": count_forced_triads(all_text, lang="ru"),
+        "mini_conclusions": count_mini_conclusions(plain_paras, lang="ru"),
         "em_dash_count": em_dash_count,
         "dash_per_kc": dash_per_kc,
         "paren_per_kc": paren_per_kc,
@@ -347,14 +362,14 @@ def print_report(path: Path, sections: list[Section], heur: dict, neural: dict |
         f"{heur['sent_count']} предл., {heur['total_words']} слов ({heur['total_chars']} симв.)"
     )
     print(
-        f"Ритм и пунктуация: ср. длина={heur['mean_sent_words']:.1f} сл., burstiness CV={heur['burstiness_cv']:.2f} | "
+        f"Ритм и пунктуация: ср. длина={heur['mean_sent_words']:.1f} сл., burstiness CV={heur['burstiness_cv']:.2f}, MATTR={heur['mattr']:.2f} | "
         f"дл.тире(—)={heur['em_dash_count']} | кор.тире(–)={heur['dash_per_kc']:.1f}/1k | "
         f"скобки={heur['paren_per_kc']:.1f}/1k | «данный»={heur['danny_per_kw']:.1f}/1k сл."
     )
-    if heur["long_sents"] or heur["staccato_runs"] or heur["rep_sent_openers"]:
+    if heur["long_sents"] or heur["staccato_runs"] or heur["rep_sent_openers"] or heur["triads"] or heur["mini_conclusions"]:
         print(
             f"Доп. ритм: предл.>38сл={heur['long_sents']} | рваные цепочки(staccato)={heur['staccato_runs']} | "
-            f"повт.зачины предл.={heur['rep_sent_openers']}"
+            f"повт.зачины предл.={heur['rep_sent_openers']} | триады={heur['triads']} | мини-выводы={heur['mini_conclusions']}"
         )
     hyg = heur["hygiene"]
     inv_str = ", ".join(f"{k}={v}" for k, v in hyg["invisible"].items()) if hyg["invisible"] else "0"
@@ -368,7 +383,9 @@ def print_report(path: Path, sections: list[Section], heur: dict, neural: dict |
         print(f"Найденные сигналы: {items}")
     else:
         print("Найденные сигналы: явные штампы, кальки и цепочки не найдены.")
-    if heur["cleanliness"] == 100:
+    if heur["total_words"] == 0:
+        print("[WARN] Не удалось извлечь текст (0 слов); проверь входной файл или передай --all.")
+    elif heur["cleanliness"] == 100:
         print("Примечание: 100/100 означает отсутствие срабатываний эвристик, а не цель или гарантию доказательности.")
 
     print("\n--- По разделам ---")
@@ -388,9 +405,10 @@ def print_report(path: Path, sections: list[Section], heur: dict, neural: dict |
     if neural and neural.get("models"):
         print("\n--- Локальные нейроклассификаторы (диагностика естественности) ---")
         for key, info in neural["models"].items():
+            lc_tag = " [low-conf: <100 ток.]" if info.get("low_conf") else ""
             print(
                 f"  [{key:10s}] mean P(AI)={info['mean_p']:.3f} | "
-                f"чанки>=0.5: {info['pct_flagged']:.1f}% ({info['flagged_chunks']}/{info['total_chunks']})"
+                f"чанки>={info.get('threshold', 0.5):.2f}: {info['pct_flagged']:.1f}% ({info['flagged_chunks']}/{info['total_chunks']}){lc_tag}"
             )
         print("\n--- Разделы с P(AI) >= 0.40 хотя бы на одной модели ---")
         keys = list(neural["models"].keys())
@@ -406,26 +424,40 @@ def print_report(path: Path, sections: list[Section], heur: dict, neural: dict |
 
         all_paras = [p for sec in sections for p in sec.paragraphs]
         rank_keys = [k for k in ("bert", "mini-frida", "modernbert") if k in keys] or keys
+        refined_map = neural.get("para_refined", {})
         ranked = []
         for idx, p in enumerate(all_paras):
-            if len(p) < 100:
+            if len(p) < 80:
+                continue
+            ref_m = refined_map.get(idx, {})
+            if refined_map and not any(ref_m.get(k) for k in keys):
                 continue
             sc_map = neural["para_scores"][idx]
+            lc_map = neural.get("para_low_conf", {}).get(idx, {})
             avg = sum(sc_map[k] for k in rank_keys) / len(rank_keys)
-            ranked.append((avg, idx + 1, sc_map, p[:115]))
-        print(f"\n--- Топ-{min(top_k, len(ranked))} «горячих» абзацев по классификаторам ---")
-        for avg, idx, sc_map, snip in sorted(ranked, reverse=True)[:top_k]:
-            v_str = ", ".join(f"{k}={sc_map[k]:.3f}" for k in keys)
-            print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}) | {snip}...")
+            is_lc = any(lc_map.get(k) for k in rank_keys)
+            ranked.append((avg, idx + 1, sc_map, is_lc, p[:115]))
+        if ranked:
+            print(f"\n--- Топ-{min(top_k, len(ranked))} «горячих» абзацев по классификаторам ---")
+            for avg, idx, sc_map, is_lc, snip in sorted(ranked, reverse=True)[:top_k]:
+                v_str = ", ".join(f"{k}={sc_map[k]:.3f}" for k in keys)
+                lc_p = " [low-conf]" if is_lc else ""
+                print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}){lc_p} | {snip}...")
+        else:
+            print("\n--- «Горячие» абзацы: все чанки в спокойной зоне ---")
 
     if curvature:
-        print(f"\n--- Fast-DetectGPT zero-shot статистика ({curvature['model_id']}, {curvature['tokens']} ток.) ---")
+        bino_str = f" | Binoculars={curvature['binoculars']:.3f}" if curvature.get("binoculars") is not None else ""
+        bb_str = f" | BB-curv={curvature['bb_curvature']:+.2f}" if curvature.get("bb_curvature") is not None else ""
+        lc_curv = " [low-conf: <100 ток.]" if curvature.get("low_conf") else ""
+        print(f"\n--- Fast-DetectGPT / Lastde zero-shot ({curvature['model_id']}, {curvature['tokens']} ток.){lc_curv} ---")
         print(
-            f"  Кривизна (curvature)={curvature['curvature']:+.2f} | Перплексия (PPL)={curvature['perplexity']:.1f} "
-            "(ниже кривизна и выше PPL -> живее текст)"
+            f"  Кривизна (curvature)={curvature['curvature']:+.2f}{bb_str} | Перплексия (PPL)={curvature['perplexity']:.1f} | "
+            f"Lastde={curvature['lastde']:.3f}{bino_str} (ниже кривизна/Lastde и выше PPL/Binoculars -> живее)"
         )
-        for stitle, sc, sp, _ in curvature["sections"]:
-            print(f"    {stitle[:56]:56s} | curv={sc:+.2f} | PPL={sp:.1f}")
+        for stitle, sc, sp, sl, sb, _ in curvature["sections"]:
+            sb_str = f" | bino={sb:.3f}" if sb is not None else ""
+            print(f"    {stitle[:52]:52s} | curv={sc:+.2f} | PPL={sp:.1f} | L={sl:.3f}{sb_str}")
 
 
 def main() -> int:
@@ -435,8 +467,12 @@ def main() -> int:
     parser.add_argument("--genre", choices=GENRES, default="article", help="Жанровый профиль строгости (article|thesis|report|email|chat)")
     parser.add_argument("--neural", action="store_true", help="Запустить локальные русскоязычные нейроклассификаторы")
     parser.add_argument("--models", default="bert,mini-frida,modernbert", help="Модели через запятую (bert,mini-frida,modernbert,ruatd)")
-    parser.add_argument("--curvature", action="store_true", help="Запустить zero-shot Fast-DetectGPT (кривизна + перплексия)")
+    parser.add_argument("--curvature", action="store_true", help="Запустить zero-shot Fast-DetectGPT + Lastde (кривизна + перплексия)")
     parser.add_argument("--curvature-model", default="Qwen/Qwen2.5-0.5B", help="Базовая CausalLM для --curvature")
+    parser.add_argument("--binoculars", action="store_true", help="Добавить пару Base+Instruct (Binoculars ratio, Hans et al. ICML 2024)")
+    parser.add_argument("--binoculars-performer", default="Qwen/Qwen2.5-0.5B-Instruct", help="Instruct-модель для Binoculars")
+    parser.add_argument("--json", action="store_true", help="Вывод в формате JSON")
+    parser.add_argument("--strict", action="store_true", help="Возвращать exit 1 при нарушениях Fact Lock или гигиены")
     parser.add_argument("--allow-download", action="store_true", help="Разрешить скачивание моделей из HuggingFace")
     parser.add_argument("--all", action="store_true", help="Не обрезать титульник и список литературы")
     parser.add_argument("--top", type=int, default=8, help="Сколько проблемных абзацев выводить")
@@ -459,12 +495,81 @@ def main() -> int:
         heur = analyze_heuristics(sections, raw, fmt, args.genre)
         neural = run_neural_audit(sections, model_keys, local_only=not args.allow_download) if args.neural else None
         curvature = (
-            run_fast_detect_audit(sections, model_id=args.curvature_model, local_only=not args.allow_download)
-            if args.curvature
+            run_fast_detect_audit(
+                sections,
+                model_id=args.curvature_model,
+                performer_id=args.binoculars_performer if args.binoculars else None,
+                local_only=not args.allow_download,
+            )
+            if (args.curvature or args.binoculars)
             else None
         )
-        print_report(fpath, sections, heur, neural, curvature, args.top)
+        if not args.json:
+            print_report(fpath, sections, heur, neural, curvature, args.top)
         summaries.append((fpath.name, heur, neural, curvature))
+
+    def _compute_fact_diff() -> dict | None:
+        if len(summaries) != 2:
+            return None
+        f1, f2 = summaries[0][1]["facts"], summaries[1][1]["facts"]
+        diff_out: dict = {}
+        for k in ("citations", "years", "percents", "decimals", "sci_nums", "sample_sizes", "cross_refs", "author_years", "units", "urls", "code", "quotes"):
+            lost = sorted(f1.get(k, set()) - f2.get(k, set()))
+            added = sorted(f2.get(k, set()) - f1.get(k, set()))
+            if lost or added:
+                diff_out[k] = {"lost": lost, "added": added}
+        q1, q2 = f1.get("qualifiers", {}), f2.get("qualifiers", {})
+        q_diff = {k: [q1.get(k, 0), q2.get(k, 0)] for k in sorted(set(q1) | set(q2)) if q1.get(k, 0) != q2.get(k, 0)}
+        if q_diff:
+            diff_out["qualifiers"] = q_diff
+        return diff_out
+
+    fact_diff = _compute_fact_diff()
+
+    def _has_strict_issues() -> bool:
+        last_h = summaries[-1][1]
+        hyg = last_h["hygiene"]
+        if (
+            last_h["total_words"] == 0
+            or hyg["invisible"]
+            or hyg["homoglyphs"]
+            or hyg["latex_leaks"] > 0
+            or last_h["em_dash_count"] > 0
+        ):
+            return True
+        if fact_diff:
+            return True
+        return False
+
+    strict_failed = bool(args.strict and _has_strict_issues())
+
+    if args.json:
+        def _ser(obj):
+            if isinstance(obj, set):
+                return sorted(obj)
+            raise TypeError(type(obj))
+        payload = {
+            "files": [
+                {
+                    "name": n,
+                    "metrics": {
+                        **{k: v for k, v in h.items() if k != "para_findings"},
+                        "para_findings": [
+                            {"score": sc, "para_idx": pi, "section": st, "reasons": rsn, "snippet": sn}
+                            for sc, pi, st, rsn, sn in h["para_findings"]
+                        ],
+                    },
+                    "neural": ne,
+                    "curvature": cu,
+                }
+                for n, h, ne, cu in summaries
+            ],
+            "strict_failed": strict_failed,
+        }
+        if fact_diff is not None:
+            payload["fact_lock_diff"] = fact_diff
+        print(json.dumps(payload, ensure_ascii=False, indent=2, default=_ser))
+        return 1 if strict_failed else 0
 
     if len(summaries) == 2:
         (n1, h1, ne1, cu1), (n2, h2, ne2, cu2) = summaries
@@ -482,14 +587,17 @@ def main() -> int:
                     m1, m2 = ne1["models"][k], ne2["models"][k]
                     print(
                         f"  [{k:10s}] mean P(AI): {m1['mean_p']:.3f} -> {m2['mean_p']:.3f} | "
-                        f"чанки>=0.5: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
+                        f"чанки>={m2.get('threshold', 0.5):.2f}: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
                     )
         if cu1 and cu2:
+            bino_cmp = ""
+            if cu1.get("binoculars") is not None and cu2.get("binoculars") is not None:
+                bino_cmp = f" | bino: {cu1['binoculars']:.3f} -> {cu2['binoculars']:.3f}"
             print(
                 f"  [Fast-Detect] кривизна: {cu1['curvature']:+.2f} -> {cu2['curvature']:+.2f} | "
-                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f}"
+                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f} | Lastde: {cu1['lastde']:.3f} -> {cu2['lastde']:.3f}{bino_cmp}"
             )
-    return 0
+    return 1 if strict_failed else 0
 
 
 if __name__ == "__main__":

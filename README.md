@@ -28,7 +28,7 @@
 | LaTeX `.tex` | Нет | Нет | **`check_latex_preservation.py` (формулы, `verbatim`/`minted`, `%`-комментарии, баланс `{}` и `\begin/\end`)** |
 | Математическая строгость | Нет | Частично | **RU + EN таблицы неэквивалентных пар (`references/math-integrity.md`)** |
 | Невидимые следы и гигиена | Нет | Да | **`ZWSP`, `SHY`, `U+2011`, `U+202F`, bidi, `U+E200..U+E204`, гомоглифы, утечки LaTeX, ноль `—` (`U+2014`)** |
-| Локальные нейроклассификаторы и zero-shot | Нет | Нет | **Опционально `--neural` (RU `bert`, `mini-frida`, `modernbert`; EN RAID `modernbert-raid`, `e5-raid`, `radar`) + `--curvature` (Fast-DetectGPT)** |
+| Локальные нейроклассификаторы и zero-shot | Нет | Нет | **Опционально `--neural` (RU `bert`, `mini-frida`, `modernbert`; EN RAID `modernbert-raid`, `e5-raid`, опц. `desklib`/`radar`) + `--curvature` (Fast-DetectGPT, Lastde) + `--binoculars`** |
 | Зависимости базовых скриптов | – | `razdel`, `pymorphy3` | **Ноль сторонних зависимостей (чистый Python 3.10+ stdlib)** |
 
 ---
@@ -54,7 +54,7 @@ git clone https://github.com/GriGkos/academic-humanizer.git ~/.claude/skills/aca
 git clone https://github.com/GriGkos/academic-humanizer.git ~/.gemini/config/skills/academic-humanizer
 ```
 
-Опциональные зависимости (нужны **только** при запуске с `--neural`):
+Опциональные зависимости (нужны **только** при запуске с `--neural`, `--curvature` или `--binoculars`):
 
 ```bash
 pip install -r requirements-neural.txt
@@ -82,7 +82,7 @@ python scripts/audit_style_en.py --input examples/en_before.txt --compare exampl
   Штампы/кальки/цепочки:      20 -> 0
   Длинные тире — (U+2014):    3 -> 0
   Burstiness CV:              0.39 -> 0.33
-  Fact Lock (сохранность ссылок, годов, десятичных и %):
+  Fact Lock (ссылки, годы, десятичные, %, экспон., N=, Табл./Рис., автор-год, ед., URL, код, цитаты, оговорки):
     [OK] Все ссылки (2), годы (1), % (1) и десятичные (1) сохранены.
 ```
 
@@ -91,10 +91,10 @@ python scripts/audit_style_en.py --input examples/en_before.txt --compare exampl
 ```text
 ==================== BEFORE -> AFTER (en_before.txt -> en_after.txt) ====================
   Cleanliness (0-100):        35 -> 100 (+65)
-  AI signals/patterns:        24 -> 0
+  AI signals/patterns:        26 -> 0
   Em-dashes — (U+2014):       4 -> 0
-  Burstiness CV:              0.27 -> 0.29
-  Fact Lock (citations, years, decimals, %, units, URLs, code, quotes, qualifiers):
+  Burstiness CV:              0.27 -> 0.24
+  Fact Lock (citations, years, decimals, %, sci, N=, refs, author-year, units, URLs, code, quotes, qualifiers):
     [OK] All citations (2), years (1), % (1), and decimals (2) preserved.
 ```
 
@@ -108,12 +108,16 @@ python scripts/audit_style_ru.py --input paper.docx --genre article
 python scripts/audit_style_ru.py --input letter.txt --genre email
 python scripts/audit_style_en.py --input reply.txt --genre chat
 
-# Сравнение ДО -> ПОСЛЕ + локальные нейроклассификаторы и Fast-DetectGPT (при первом запуске добавь --allow-download)
-python scripts/audit_style_ru.py --input paper.docx --compare paper_v2.docx --neural --curvature --allow-download
-python scripts/audit_style_en.py --input paper.tex --compare paper_v2.tex --neural --curvature --allow-download
+# Сравнение ДО -> ПОСЛЕ + локальные нейроклассификаторы, Fast-DetectGPT/Lastde и Binoculars (при первом запуске добавь --allow-download)
+python scripts/audit_style_ru.py --input paper.docx --compare paper_v2.docx --neural --binoculars --allow-download
+python scripts/audit_style_en.py --input paper.tex --compare paper_v2.tex --neural --binoculars --json --strict --allow-download
 
-# Сохранность OMML-формул (структурный XML + текст), сносок, рисунков, таблиц и ГОСТ-гигиены (.docx)
-python scripts/check_docx_preservation.py --before paper.docx --after paper_v2.docx
+# Безопасное извлечение и патч простых абзацев .docx (защищает формулы, сноски, ссылки, таблицы, SDT, xmlns:*)
+python scripts/docx_patch.py extract --input paper.docx --out paras.json
+python scripts/docx_patch.py apply --input paper.docx --patch patch.json --out paper_v2.docx
+
+# Сохранность OMML-формул (структурный XML + текст), сносок, концевых сносок, рисунков, таблиц и ГОСТ-гигиены (.docx)
+python scripts/check_docx_preservation.py --before paper.docx --after paper_v2.docx --strict
 # Для зарубежных шаблонов (IEEE, ACM, Nature), где допускается цветное оформление:
 python scripts/check_docx_preservation.py --before paper.docx --after paper_v2.docx --no-gost
 
@@ -166,11 +170,13 @@ python scripts/check_latex_preservation.py --before paper.tex --after paper_edit
 | **RU** | `--neural`: `ruatd` *(опция)* | `orzhan/ruroberta-ruatd-binary` | Старый бенчмарк RuATD (включается вручную через `--models ruatd`) |
 | **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | `ModernBERT` 8k, обучена на **RAID + MAGE** (низкий FP на научном EN) |
 | **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | Лёгкий `e5-small` (127 МБ) на **RAID**, быстрый второй голос на CPU |
+| **EN** | `--neural`: `desklib` *(опция)* | `desklib/ai-text-detector-academic-v1.01` | `DeBERTa-v3-large` (академический EN, окно 768 tok; `--models modernbert-raid,desklib`) |
 | **EN** | `--neural`: `radar` *(опция)* | `TrustSafeAI/RADAR-Vicuna-7B` | `RoBERTa-large` (IBM), обучена против перефразировщиков (`--models radar`) |
 | **EN** | `--neural`: `fakespot`, `rasbt` *(опция)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Дополнительные модели (включаются вручную через `--models`) |
-| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(по умолчанию)* | **Fast-DetectGPT**: кривизна условных вероятностей и перплексия (независимый от классификаторов статистический слой) |
+| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(по умолчанию)* | **Fast-DetectGPT + Lastde (ICLR 2025)**: кривизна условных вероятностей, перплексия и косинусная MDE |
+| **RU + EN** | `--binoculars` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` + `0.5B-Instruct` | **Binoculars (ICML 2024)** `PPL(Instruct)/H(P_Base,P_Instruct)` + бесплатный black-box Fast-DetectGPT |
 
-> **Как читать `--curvature` (Fast-DetectGPT):** при сравнении `--compare` падение кривизны (`curv ↓`) и рост перплексии (`PPL ↑`) независимо от BERT-классификаторов подтверждают, что текст стал менее «предсказуемо-машинным».
+> **Как читать `--curvature` / `--binoculars`:** при сравнении `--compare` падение кривизны (`curv ↓`, `BB-curv ↓`), более отрицательный `Lastde`, рост перплексии (`PPL ↑`) и `Binoculars ↑` независимо от BERT-классификаторов показывают, что текст стал менее «предсказуемо-машинным». Также сканеры считают `MATTR`, forced triads и формульные мини-выводы, поддерживают `--json` и `--strict`.
 > **Оговорка по EN `--neural`:** на сверхкоротких фрагментах (<100 слов) англоязычные детекторы всё равно склонны завышать `P(AI)` – на нормальных разделах (150+ слов) `modernbert-raid` даёт низкий FP. Ориентируйся прежде всего на детерминированный аудит, Fact Lock и живую вычитку.
 
 ---
@@ -213,11 +219,12 @@ academic-humanizer/
 │   ├── docx-workflow.md                 # Безопасная XML-правка .docx + Word COM -> PDF
 │   └── latex-workflow.md                # Безопасная редактура .tex и сборка
 ├── scripts/
-│   ├── audit_common.py                  # Общее stdlib-ядро: Fact Lock, оговорки, гигиена, ритм, --neural
-│   ├── audit_style_ru.py                # RU-сканер + опциональный --neural
-│   ├── audit_style_en.py                # EN-сканер + опциональный --neural
-│   ├── check_docx_preservation.py       # Контроль OMML (структурный XML), сносок, таблиц и ГОСТ .docx
-│   └── check_latex_preservation.py      # Контроль формул, кода, ссылок и баланса скобок .tex
+│   ├── audit_common.py                  # Общее stdlib-ядро: Fact Lock, оговорки, гигиена, ритм, MATTR, --neural, Lastde, Binoculars
+│   ├── audit_style_ru.py                # RU-сканер + --neural/--curvature/--binoculars/--json/--strict
+│   ├── audit_style_en.py                # EN-сканер + --neural/--curvature/--binoculars/--json/--strict
+│   ├── docx_patch.py                    # Безопасный zero-dep extract/apply патчер простых абзацев .docx
+│   ├── check_docx_preservation.py       # Контроль OMML (XML), сносок/концевых сносок, таблиц, ГОСТ и --strict .docx
+│   └── check_latex_preservation.py      # Контроль формул, кода/\verb, ссылок и баланса скобок .tex
 └── tests/
     └── test_scripts.py                  # Автотесты (CI на Python 3.10 и 3.12)
 ```

@@ -8,6 +8,7 @@ Zero external dependencies (Python 3.10+ stdlib). Mirrors audit_style_ru.py CLI 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import statistics
 import sys
@@ -18,8 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_common import (  # noqa: E402
     GENRES,
     LATEX_LEAK_RE,
+    UNICODE_WORD_RE,
     Section,
+    compute_mattr,
+    count_forced_triads,
     count_long_sentences,
+    count_mini_conclusions,
     count_repeated_sent_openers,
     count_staccato_runs,
     extract_facts,
@@ -30,7 +35,6 @@ from audit_common import (  # noqa: E402
     run_fast_detect_audit,
     run_neural_audit as _run_neural_audit,
     sent_word_counts,
-    strip_tex_comments_and_code,
 )
 
 # (category, regex, weight)
@@ -39,6 +43,8 @@ AI_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
         r"\b(?:delve(?:s|d|ing)?|underscore(?:s|d|ing)?|tapestry|testament|pivotal|showcase(?:s|d|ing)?|"
         r"foster(?:s|ed|ing)?|realm|seamless(?:ly)?|intricate|intricacies|meticulous(?:ly)?|"
         r"bolster(?:s|ed|ing)?|garner(?:s|ed|ing)?|interplay|vibrant|groundbreaking|enduring|"
+        r"leverage(?:s|d|ing)?|utilize(?:s|d|ing)?|facilitate(?:s|d|ing)?|enhance(?:s|d|ing)?|"
+        r"holistic|multifaceted|paradigm|synergy|nuanced|streamline(?:s|d|ing)?|cornerstone|catalyst|ever-evolving|"
         r"(?:evolving|digital|research|broader)\s+landscape)\b", re.I
     ), 1.4),
     ("significance-hype", re.compile(
@@ -66,7 +72,8 @@ AI_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
         r"this does not mean\b[^.!?]{2,60}[.!?]\s+it means)\b", re.I
     ), 1.2),
     ("sayings-deep", re.compile(
-        r"\b(?:at its core|what really matters|the real question is|the deeper issue)\b|\bfundamentally,", re.I
+        r"\b(?:at its core|what really matters|the real question is|the deeper issue|that distinction matters|"
+        r"no guesswork|it would be tempting to|some might say)\b|\b(?:fundamentally|ultimately),", re.I
     ), 1.3),
     ("empty-intensifier", re.compile(
         r"\b(?:extensive|comprehensive|thorough)\s+(?:experiments?|evaluation|analysis|study)|"
@@ -108,11 +115,12 @@ EMAIL_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
 NOVEL_RE = re.compile(r"\bnovel\b", re.I)
 
 DEFAULT_NEURAL_MODELS_EN = [
-    ("modernbert-raid", "GeorgeDrayson/modernbert-ai-detection-raid-mage", None),
-    ("e5-raid", "MayZhou/e5-small-lora-ai-generated-detector", None),
-    ("radar", "TrustSafeAI/RADAR-Vicuna-7B", None),
-    ("fakespot", "fakespot-ai/roberta-base-ai-text-detection-v1", None),
-    ("rasbt", "rasbt/ai-text-detector-modernbert", None),
+    ("modernbert-raid", "GeorgeDrayson/modernbert-ai-detection-raid-mage", None, 0.5),
+    ("e5-raid", "MayZhou/e5-small-lora-ai-generated-detector", None, 0.85),
+    ("desklib", "desklib/ai-text-detector-academic-v1.01", None, 0.5),
+    ("radar", "TrustSafeAI/RADAR-Vicuna-7B", None, 0.5),
+    ("fakespot", "fakespot-ai/roberta-base-ai-text-detection-v1", None, 0.5),
+    ("rasbt", "rasbt/ai-text-detector-modernbert", None, 0.5),
 ]
 
 GENRE_WEIGHTS_EN = {
@@ -149,7 +157,7 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
     plain_paras = [p for _, p in all_paras]
     all_text = "\n".join(plain_paras)
     total_chars = len(all_text)
-    total_words = len(re.findall(r"[A-Za-z0-9]+", all_text))
+    total_words = len(UNICODE_WORD_RE.findall(all_text))
     k_words = max(total_words / 1000.0, 0.3)
 
     all_lens = sent_word_counts(all_text)
@@ -174,7 +182,7 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
                 weighted_cliche_sum += weight * len(hits)
                 cliche_totals[cname] = cliche_totals.get(cname, 0) + len(hits)
                 reasons.append(f"{cname} ({len(hits)})")
-        em_hits = p.count("\u2014")
+        em_hits = p.count("\u2014") + (len(re.findall(r"(?<!-)---(?!-)", p)) if fmt == "tex" else 0)
         if em_hits:
             score += 1.2 * em_hits
             cliche_totals["em-dash(—)"] = cliche_totals.get("em-dash(—)", 0) + em_hits
@@ -216,8 +224,12 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
 
     em_dash_count, dash_per_kc, paren_per_kc = count_math_aware_punctuation_en(plain_paras, total_chars)
     if fmt == "tex":
-        em_dash_count += len(re.findall(r"(?<!-)---(?!-)", strip_tex_comments_and_code(raw_text)))
-    bold_leads = sum(1 for p in plain_paras if re.match(r"^(?:[-–•*]|\d+\.)\s+\*\*[^*]{2,45}\*\*\s*[:—–-]", p))
+        em_dash_count += sum(len(re.findall(r"(?<!-)---(?!-)", p)) for p in plain_paras)
+    bold_leads = sum(
+        1 for p in plain_paras if re.match(r"^(?:[-–•*]|\d+\.)\s+\*\*[^*]{2,45}(?:[:—–-]\*\*|\*\*\s*[:—–-])", p)
+    )
+    if bold_leads > 2:
+        cliche_totals["bold-lead-list"] = bold_leads
 
     sec_reports = []
     for sec in sections:
@@ -240,7 +252,7 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
             )
         )
 
-    inv_found = find_invisible(raw_text)
+    inv_found = find_invisible(all_text)
     homoglyphs = find_homoglyphs(all_text)
     double_spaces = len(re.findall(r" {2,}", all_text))
     latex_leaks = len(LATEX_LEAK_RE.findall(all_text)) if fmt != "tex" else 0
@@ -262,12 +274,16 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
     pen_bold = min(6.0, max(0, bold_leads - 2) * 1.5)
     pen_hyg = min(15.0, (len(homoglyphs) * 4.0) + (sum(inv_found.values()) * 1.5) + (latex_leaks * 3.0) + min(3.0, double_spaces * 0.5))
 
-    cleanliness = max(
-        0,
-        min(
-            100,
-            round(100.0 - (pen_cliche + pen_novel + pen_em_dash + pen_dash + pen_paren + pen_cv + pen_staccato + pen_bold + pen_hyg)),
-        ),
+    cleanliness = (
+        0
+        if total_words == 0
+        else max(
+            0,
+            min(
+                100,
+                round(100.0 - (pen_cliche + pen_novel + pen_em_dash + pen_dash + pen_paren + pen_cv + pen_staccato + pen_bold + pen_hyg)),
+            ),
+        )
     )
 
     return {
@@ -286,6 +302,9 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
         "sent_count": len(all_lens),
         "mean_sent_words": mean_len,
         "burstiness_cv": cv_len,
+        "mattr": compute_mattr(all_text),
+        "triads": count_forced_triads(all_text, lang="en"),
+        "mini_conclusions": count_mini_conclusions(plain_paras, lang="en"),
         "em_dash_count": em_dash_count,
         "dash_per_kc": dash_per_kc,
         "paren_per_kc": paren_per_kc,
@@ -331,14 +350,14 @@ def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dic
         f"{heur['sent_count']} sents, {heur['total_words']} words ({heur['total_chars']} chars)"
     )
     print(
-        f"Rhythm & punctuation: avg={heur['mean_sent_words']:.1f}w, burstiness CV={heur['burstiness_cv']:.2f} | "
+        f"Rhythm & punctuation: avg={heur['mean_sent_words']:.1f}w, burstiness CV={heur['burstiness_cv']:.2f}, MATTR={heur['mattr']:.2f} | "
         f"em-dash(—)={heur['em_dash_count']} | en-dash(–)={heur['dash_per_kc']:.1f}/1k | "
         f"parens={heur['paren_per_kc']:.1f}/1k | 'novel'={heur['novel_per_kw']:.1f}/1k w"
     )
-    if heur["long_sents"] or heur["staccato_runs"] or heur["rep_sent_openers"]:
+    if heur["long_sents"] or heur["staccato_runs"] or heur["rep_sent_openers"] or heur["triads"] or heur["mini_conclusions"]:
         print(
             f"Extra rhythm: sent>35w={heur['long_sents']} | staccato={heur['staccato_runs']} | "
-            f"repeated sent openers={heur['rep_sent_openers']}"
+            f"repeated sent openers={heur['rep_sent_openers']} | triads={heur['triads']} | mini-concl={heur['mini_conclusions']}"
         )
     hyg = heur["hygiene"]
     inv_str = ", ".join(f"{k}={v}" for k, v in hyg["invisible"].items()) if hyg["invisible"] else "0"
@@ -352,7 +371,9 @@ def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dic
         print(f"Signals found: {items}")
     else:
         print("Signals found: no obvious AI patterns detected.")
-    if heur["cleanliness"] == 100:
+    if heur["total_words"] == 0:
+        print("[WARN] No prose extracted (0 words); check input file or pass --all.")
+    elif heur["cleanliness"] == 100:
         print("Note: 100/100 means zero heuristic hits, not a target or proof of evidence quality.")
 
     print("\n--- By sections ---")
@@ -372,33 +393,58 @@ def print_report_en(path: Path, sections: list[Section], heur: dict, neural: dic
     if neural and neural.get("models"):
         print("\n--- Local neural classifiers (diagnostic signal, high false-positive rate on academic EN) ---")
         for key, info in neural["models"].items():
+            lc_tag = " [low-conf: <100 tok]" if info.get("low_conf") else ""
             print(
                 f"  [{key:15s}] mean P(AI)={info['mean_p']:.3f} | "
-                f"chunks>=0.5: {info['pct_flagged']:.1f}% ({info['flagged_chunks']}/{info['total_chunks']})"
+                f"chunks>={info.get('threshold', 0.5):.2f}: {info['pct_flagged']:.1f}% ({info['flagged_chunks']}/{info['total_chunks']}){lc_tag}"
             )
-        all_paras = [p for sec in sections for p in sec.paragraphs]
         keys = list(neural["models"].keys())
+        print("\n--- Sections with P(AI) >= 0.40 on at least one model ---")
+        any_hot = False
+        for i in range(len(sections)):
+            vals = {k: neural["models"][k]["sections"][i][1] for k in keys}
+            if max(vals.values()) >= 0.40:
+                any_hot = True
+                v_str = ", ".join(f"{k}={vals[k]:.3f}" for k in keys)
+                print(f"  ### {sections[i].title[:56]:56s} | {v_str}")
+        if not any_hot:
+            print("  No sections with P(AI) >= 0.40.")
+
+        all_paras = [p for sec in sections for p in sec.paragraphs]
+        refined_map = neural.get("para_refined", {})
         ranked = []
         for idx, p in enumerate(all_paras):
             if len(p) < 80:
                 continue
+            ref_m = refined_map.get(idx, {})
+            if refined_map and not any(ref_m.get(k) for k in keys):
+                continue
             sc_map = neural["para_scores"][idx]
+            lc_map = neural.get("para_low_conf", {}).get(idx, {})
             avg = sum(sc_map[k] for k in keys) / len(keys)
-            ranked.append((avg, idx + 1, sc_map, p[:115]))
+            is_lc = any(lc_map.get(k) for k in keys)
+            ranked.append((avg, idx + 1, sc_map, is_lc, p[:115]))
         if ranked:
             print(f"\n--- Top-{min(top_k, len(ranked))} hot paragraphs by classifiers ---")
-            for avg, idx, sc_map, snip in sorted(ranked, reverse=True)[:top_k]:
+            for avg, idx, sc_map, is_lc, snip in sorted(ranked, reverse=True)[:top_k]:
                 v_str = ", ".join(f"{k}={sc_map[k]:.3f}" for k in keys)
-                print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}) | {snip}...")
+                lc_p = " [low-conf]" if is_lc else ""
+                print(f"  P[{idx:02d}] avg={avg:.3f} ({v_str}){lc_p} | {snip}...")
+        else:
+            print("\n--- Hot paragraphs: all chunks are below the hot threshold ---")
 
     if curvature:
-        print(f"\n--- Fast-DetectGPT zero-shot stats ({curvature['model_id']}, {curvature['tokens']} tok) ---")
+        bino_str = f" | Binoculars={curvature['binoculars']:.3f}" if curvature.get("binoculars") is not None else ""
+        bb_str = f" | BB-curv={curvature['bb_curvature']:+.2f}" if curvature.get("bb_curvature") is not None else ""
+        lc_curv = " [low-conf: <100 tok]" if curvature.get("low_conf") else ""
+        print(f"\n--- Fast-DetectGPT / Lastde zero-shot ({curvature['model_id']}, {curvature['tokens']} tok){lc_curv} ---")
         print(
-            f"  Curvature={curvature['curvature']:+.2f} | Perplexity (PPL)={curvature['perplexity']:.1f} "
-            "(lower curvature & higher PPL -> more human-like)"
+            f"  Curvature={curvature['curvature']:+.2f}{bb_str} | Perplexity (PPL)={curvature['perplexity']:.1f} | "
+            f"Lastde={curvature['lastde']:.3f}{bino_str} (lower curvature/Lastde & higher PPL/Binoculars -> more human-like)"
         )
-        for stitle, sc, sp, _ in curvature["sections"]:
-            print(f"    {stitle[:56]:56s} | curv={sc:+.2f} | PPL={sp:.1f}")
+        for stitle, sc, sp, sl, sb, _ in curvature["sections"]:
+            sb_str = f" | bino={sb:.3f}" if sb is not None else ""
+            print(f"    {stitle[:52]:52s} | curv={sc:+.2f} | PPL={sp:.1f} | L={sl:.3f}{sb_str}")
 
 
 def main() -> int:
@@ -407,9 +453,13 @@ def main() -> int:
     parser.add_argument("--compare", type=Path, default=None, help="Edited file for BEFORE -> AFTER + Fact Lock diff")
     parser.add_argument("--genre", choices=GENRES, default="article", help="Genre profile (article|thesis|report|email|chat)")
     parser.add_argument("--neural", action="store_true", help="Run optional local English AI-text classifiers")
-    parser.add_argument("--models", default="modernbert-raid,e5-raid", help="Comma-separated models (modernbert-raid,e5-raid,radar,fakespot,rasbt)")
-    parser.add_argument("--curvature", action="store_true", help="Run zero-shot Fast-DetectGPT curvature & perplexity check")
+    parser.add_argument("--models", default="modernbert-raid,e5-raid", help="Comma-separated models (modernbert-raid,e5-raid,desklib,radar,fakespot,rasbt)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output instead of text report")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 on Fact Lock changes or hygiene issues")
+    parser.add_argument("--curvature", action="store_true", help="Run zero-shot Fast-DetectGPT + Lastde curvature & perplexity check")
     parser.add_argument("--curvature-model", default="Qwen/Qwen2.5-0.5B", help="Base CausalLM for --curvature")
+    parser.add_argument("--binoculars", action="store_true", help="Add Base+Instruct Binoculars ratio (Hans et al., ICML 2024)")
+    parser.add_argument("--binoculars-performer", default="Qwen/Qwen2.5-0.5B-Instruct", help="Instruct CausalLM for Binoculars")
     parser.add_argument("--allow-download", action="store_true", help="Allow downloading models from HuggingFace")
     parser.add_argument("--all", action="store_true", help="Do not trim title page or references")
     parser.add_argument("--top", type=int, default=8, help="Max flagged paragraphs to print")
@@ -432,12 +482,81 @@ def main() -> int:
         heur = analyze_heuristics_en(sections, raw, fmt, args.genre)
         neural = run_neural_audit_en(sections, model_keys, local_only=not args.allow_download) if args.neural else None
         curvature = (
-            run_fast_detect_audit(sections, model_id=args.curvature_model, local_only=not args.allow_download)
-            if args.curvature
+            run_fast_detect_audit(
+                sections,
+                model_id=args.curvature_model,
+                performer_id=args.binoculars_performer if args.binoculars else None,
+                local_only=not args.allow_download,
+            )
+            if (args.curvature or args.binoculars)
             else None
         )
-        print_report_en(fpath, sections, heur, neural, curvature, args.top)
+        if not args.json:
+            print_report_en(fpath, sections, heur, neural, curvature, args.top)
         summaries.append((fpath.name, heur, neural, curvature))
+
+    def _compute_fact_diff() -> dict | None:
+        if len(summaries) != 2:
+            return None
+        f1, f2 = summaries[0][1]["facts"], summaries[1][1]["facts"]
+        diff_out: dict = {}
+        for k in ("citations", "years", "percents", "decimals", "sci_nums", "sample_sizes", "cross_refs", "author_years", "units", "urls", "code", "quotes"):
+            lost = sorted(f1.get(k, set()) - f2.get(k, set()))
+            added = sorted(f2.get(k, set()) - f1.get(k, set()))
+            if lost or added:
+                diff_out[k] = {"lost": lost, "added": added}
+        q1, q2 = f1.get("qualifiers", {}), f2.get("qualifiers", {})
+        q_diff = {k: [q1.get(k, 0), q2.get(k, 0)] for k in sorted(set(q1) | set(q2)) if q1.get(k, 0) != q2.get(k, 0)}
+        if q_diff:
+            diff_out["qualifiers"] = q_diff
+        return diff_out
+
+    fact_diff = _compute_fact_diff()
+
+    def _has_strict_issues() -> bool:
+        last_h = summaries[-1][1]
+        hyg = last_h["hygiene"]
+        if (
+            last_h["total_words"] == 0
+            or hyg["invisible"]
+            or hyg["homoglyphs"]
+            or hyg["latex_leaks"] > 0
+            or last_h["em_dash_count"] > 0
+        ):
+            return True
+        if fact_diff:
+            return True
+        return False
+
+    strict_failed = bool(args.strict and _has_strict_issues())
+
+    if args.json:
+        def _ser(obj):
+            if isinstance(obj, set):
+                return sorted(obj)
+            raise TypeError(type(obj))
+        payload = {
+            "files": [
+                {
+                    "name": n,
+                    "metrics": {
+                        **{k: v for k, v in h.items() if k != "para_findings"},
+                        "para_findings": [
+                            {"score": sc, "para_idx": pi, "section": st, "reasons": rsn, "snippet": sn}
+                            for sc, pi, st, rsn, sn in h["para_findings"]
+                        ],
+                    },
+                    "neural": ne,
+                    "curvature": cu,
+                }
+                for n, h, ne, cu in summaries
+            ],
+            "strict_failed": strict_failed,
+        }
+        if fact_diff is not None:
+            payload["fact_lock_diff"] = fact_diff
+        print(json.dumps(payload, ensure_ascii=False, indent=2, default=_ser))
+        return 1 if strict_failed else 0
 
     if len(summaries) == 2:
         (n1, h1, ne1, cu1), (n2, h2, ne2, cu2) = summaries
@@ -455,14 +574,17 @@ def main() -> int:
                     m1, m2 = ne1["models"][k], ne2["models"][k]
                     print(
                         f"  [{k:15s}] mean P(AI): {m1['mean_p']:.3f} -> {m2['mean_p']:.3f} | "
-                        f"chunks>=0.5: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
+                        f"chunks>={m2.get('threshold', 0.5):.2f}: {m1['pct_flagged']:.1f}% -> {m2['pct_flagged']:.1f}%"
                     )
         if cu1 and cu2:
+            bino_cmp = ""
+            if cu1.get("binoculars") is not None and cu2.get("binoculars") is not None:
+                bino_cmp = f" | bino: {cu1['binoculars']:.3f} -> {cu2['binoculars']:.3f}"
             print(
                 f"  [Fast-Detect    ] curvature: {cu1['curvature']:+.2f} -> {cu2['curvature']:+.2f} | "
-                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f}"
+                f"PPL: {cu1['perplexity']:.1f} -> {cu2['perplexity']:.1f} | Lastde: {cu1['lastde']:.3f} -> {cu2['lastde']:.3f}{bino_cmp}"
             )
-    return 0
+    return 1 if strict_failed else 0
 
 
 if __name__ == "__main__":

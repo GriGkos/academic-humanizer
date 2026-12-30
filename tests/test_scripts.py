@@ -587,13 +587,705 @@ A & B \\
         # Verify Fast-DetectGPT helper & CLI flags without requiring torch/transformers.
         from audit_common import strip_invisible_for_lm
         import audit_style_en
-        self.assertEqual(strip_invisible_for_lm("a\u200bb\u202fc\ue200d"), "abcd")
+        self.assertEqual(strip_invisible_for_lm("a\u200bb\u202fc\ue200d"), "ab cd")
         r_help_ru = run_script("audit_style_ru.py", "--help")
         r_help_en = run_script("audit_style_en.py", "--help")
         self.assertIn("--curvature", r_help_ru.stdout)
         self.assertIn("--curvature", r_help_en.stdout)
-        en_keys = [k for k, _, _ in audit_style_en.DEFAULT_NEURAL_MODELS_EN]
+        self.assertIn("--binoculars", r_help_ru.stdout)
+        self.assertIn("--binoculars", r_help_en.stdout)
+        en_keys = [k for k, _, _, _ in audit_style_en.DEFAULT_NEURAL_MODELS_EN]
         self.assertEqual(en_keys[:2], ["modernbert-raid", "e5-raid"])
+
+    def test_audit_upgrade_regressions(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import (
+            UNICODE_WORD_RE,
+            extract_facts,
+            make_chunks,
+            split_sentences,
+            strip_tex_comments_and_code,
+        )
+        from check_latex_preservation import check_structure, extract as tex_extract
+
+        # 1. LaTeX preservation: verb with %, \\%, \{ after \\, \citealp
+        tex = (
+            "\\begin{verbatim}\nx = a % b\n\\end{verbatim}\n"
+            "\\verb|50% off { |\n"
+            "a & b \\\\% $unmatched\n"
+            "Real math: $x = 1$. \\citealp{K2020} \\\\{c}\n"
+        )
+        spans = tex_extract(tex)
+        self.assertIn(("math_dollar", "$x = 1$"), spans)
+        self.assertIn(("reference", r"\citealp{K2020}"), spans)
+        self.assertEqual(check_structure(tex), [])
+
+        # 2. TeX prose stripping: table*, figure*, \section[short]{Full \emph{Title}}
+        tex_doc = (
+            "\\documentclass{article}\\begin{document}\n"
+            "\\section[Short]{Full \\emph{Title}}\n"
+            "\\begin{table*} Col1 & Col2 \\\\ 1 & 2 \\\\ \\end{table*}\n"
+            "Clean prose sentence with real scientific content here.\n"
+            "\\end{document}\n"
+        )
+        cleaned = strip_tex_comments_and_code(tex_doc)
+        self.assertNotIn("Col1", cleaned)
+        self.assertIn("Clean prose", cleaned)
+
+        # 3. Initials & abbreviations do not shatter sentences into staccato
+        sents = split_sentences("Метод А. И. Петрова (напр. Thm. 1) работает стабильно. Второй вывод ясен.")
+        self.assertEqual(len(sents), 2)
+
+        # 4. Unicode EN word tokenization keeps diacritics and contractions intact
+        self.assertEqual(
+            UNICODE_WORD_RE.findall("Müller's method doesn't fail on naïve inputs."),
+            ["Müller's", "method", "doesn't", "fail", "on", "naïve", "inputs"],
+        )
+
+        # 5. Extended Fact Lock catches scientific notation, signed %, N=, Table ref, author-year, quantifiers
+        f1 = extract_facts("Error -4.5% (2.8e-4), N = 150, see Table 2 and (Smith et al., 2020). There exists a uniform bound.", lang="en")
+        f2 = extract_facts("Error +4.5% (2.8e-2), N = 500, see Table 9 and (Jones et al., 2020). For all maps.", lang="en")
+        self.assertNotEqual(f1["percents"], f2["percents"])
+        self.assertNotEqual(f1["sci_nums"], f2["sci_nums"])
+        self.assertNotEqual(f1["sample_sizes"], f2["sample_sizes"])
+        self.assertNotEqual(f1["cross_refs"], f2["cross_refs"])
+        self.assertNotEqual(f1["author_years"], f2["author_years"])
+        self.assertNotEqual(f1["qualifiers"], f2["qualifiers"])
+
+        # 6. Overlong single paragraph splits on sentence boundaries in make_chunks
+        long_para = " ".join(f"Sentence number {i} has several ordinary words for testing chunking." for i in range(40))
+        chunks = make_chunks([long_para], target_chars=600)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(c) <= 650 for c in chunks))
+
+    def test_docx_patch_mattr_json_strict_and_mini_conclusions(self) -> None:
+        import json
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import compute_mattr, count_forced_triads, count_mini_conclusions
+
+        # MATTR, triads, mini-conclusions
+        self.assertGreater(compute_mattr("alpha beta gamma delta epsilon zeta eta theta iota kappa"), 0.99)
+        self.assertEqual(count_forced_triads("We improve accuracy, speed, and reliability.", lang="en"), 1)
+        self.assertEqual(count_forced_triads("Мы улучшаем точность, скорость и надёжность."), 1)
+        self.assertEqual(count_mini_conclusions(["First claim here. Overall, this is great."], lang="en"), 1)
+        self.assertEqual(count_mini_conclusions(["Первый тезис. В итоге результат подтверждён."], lang="ru"), 1)
+
+        # --json and --strict exit codes
+        r_json = run_script("audit_style_en.py", "--input", str(EXAMPLES / "en_after.txt"), "--json")
+        self.assertEqual(r_json.returncode, 0, r_json.stderr)
+        data = json.loads(r_json.stdout)
+        self.assertEqual(data["files"][0]["metrics"]["cleanliness"], 100)
+        r_strict_fail = run_script("audit_style_en.py", "--input", str(EXAMPLES / "en_before.txt"), "--strict")
+        self.assertEqual(r_strict_fail.returncode, 1)
+        r_strict_ok = run_script("audit_style_en.py", "--input", str(EXAMPLES / "en_after.txt"), "--strict")
+        self.assertEqual(r_strict_ok.returncode, 0)
+
+        # docx_patch extract + apply preserves m:oMath and strips python-docx metadata
+        doc_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:r><w:t>Old plain paragraph.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Keep math: </w:t></w:r><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></w:p>
+  </w:body>
+</w:document>"""
+        core_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties">
+  <dc:description xmlns:dc="http://purl.org/dc/elements/1.1/">generated by python-docx</dc:description>
+</cp:coreProperties>"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "orig.docx"
+            ext = Path(td) / "paras.json"
+            pat = Path(td) / "patch.json"
+            dst = Path(td) / "edited.docx"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("word/document.xml", doc_xml)
+                z.writestr("docProps/core.xml", core_xml)
+
+            r_ext = run_script("docx_patch.py", "extract", "--input", str(src), "--out", str(ext))
+            self.assertEqual(r_ext.returncode, 0, r_ext.stdout + r_ext.stderr)
+            items = json.loads(ext.read_text(encoding="utf-8"))
+            self.assertTrue(items[0]["editable"])
+            self.assertFalse(items[1]["editable"])
+
+            pat.write_text(json.dumps({"0": "New clean paragraph.", "1": "SHOULD BE SKIPPED"}), encoding="utf-8")
+            r_app = run_script("docx_patch.py", "apply", "--input", str(src), "--patch", str(pat), "--out", str(dst))
+            self.assertEqual(r_app.returncode, 0, r_app.stdout + r_app.stderr)
+            self.assertIn("has_math", r_app.stdout)
+
+            r_chk = run_script("check_docx_preservation.py", "--before", str(src), "--after", str(dst))
+            self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+            self.assertNotIn("python-docx", r_chk.stdout)
+
+    def test_round2_audit_fixes(self) -> None:
+        import json
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import (
+            _compute_lastde_mde,
+            compute_mattr,
+            extract_docx_sections,
+            extract_facts,
+            extract_qualifiers,
+            extract_tex_citations,
+            find_homoglyphs,
+            split_sentences,
+            strip_tex_for_prose,
+        )
+        from check_latex_preservation import check_structure, extract as tex_extract, find_colored_headings_or_boxes
+
+        # 1. docx_patch: mc:Ignorable w15 preserved, no-op keeps mixed rPr, protected elements, inp==out refused
+        word_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+            xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            mc:Ignorable="w14 w15">
+  <w:body>
+    <w:p w14:paraId="00000001"><w:r><w:rPr><w:b/></w:rPr><w:t>Theorem 1. </w:t></w:r><w:r><w:t>Let x be positive.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Plain old text.</w:t></w:r></w:p>
+    <w:p><w:hyperlink r:id="rId1"><w:r><w:t>Click link</w:t></w:r></w:hyperlink></w:p>
+    <w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>2</w:t></w:r></w:p>
+    <w:sdt><w:sdtContent><w:p><w:r><w:t>Zotero block</w:t></w:r></w:p></w:sdtContent></w:sdt>
+    <w:p><w:r><w:t>See</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>here</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        core_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties">
+  <dc:description xmlns:dc="http://purl.org/dc/elements/1.1/">Generated by PYTHON-DOCX</dc:description>
+</cp:coreProperties>"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "word.docx"
+            ext = Path(td) / "ext.json"
+            pat = Path(td) / "pat.json"
+            dst = Path(td) / "out.docx"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("word/document.xml", word_xml)
+                z.writestr("docProps/core.xml", core_xml)
+
+            r_ext = run_script("docx_patch.py", "extract", "--input", str(src), "--out", str(ext))
+            self.assertEqual(r_ext.returncode, 0, r_ext.stderr)
+            items = json.loads(ext.read_text(encoding="utf-8"))
+            self.assertFalse(items[0]["editable"])  # mixed_rpr
+            self.assertTrue(items[1]["editable"])
+            self.assertFalse(items[2]["editable"])  # has_hyperlink
+            self.assertFalse(items[3]["editable"])  # has_vert_align
+            self.assertFalse(items[4]["editable"])  # in_sdt
+            self.assertFalse(items[5]["editable"])  # has_break_or_tab
+
+            # Passing extract output with only item[1] edited leaves item[0] untouched
+            items[1]["text"] = "Plain updated text."
+            pat.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+            r_same = run_script("docx_patch.py", "apply", "--input", str(src), "--patch", str(pat), "--out", str(src))
+            self.assertEqual(r_same.returncode, 2)
+
+            r_app = run_script("docx_patch.py", "apply", "--input", str(src), "--patch", str(pat), "--out", str(dst))
+            self.assertEqual(r_app.returncode, 0, r_app.stdout + r_app.stderr)
+            self.assertIn("unchanged", r_app.stdout)
+            with zipfile.ZipFile(dst) as z:
+                out_xml = z.read("word/document.xml").decode("utf-8")
+                out_core = z.read("docProps/core.xml").decode("utf-8")
+            self.assertIn('xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"', out_xml)
+            self.assertIn('mc:Ignorable="w14 w15"', out_xml)
+            self.assertNotIn("python-docx", out_core.lower())
+            self.assertIn("Plain updated text.", out_xml)
+            self.assertIn("Theorem 1. ", out_xml)
+
+            # Bad newline in patch is skipped safely
+            bad_pat = Path(td) / "bad.json"
+            bad_dst = Path(td) / "bad_out.docx"
+            bad_pat.write_text(json.dumps({"1": "Line1\nLine2"}), encoding="utf-8")
+            r_bad = run_script("docx_patch.py", "apply", "--input", str(src), "--patch", str(bad_pat), "--out", str(bad_dst))
+            self.assertEqual(r_bad.returncode, 0)
+            self.assertIn("invalid XML control char", r_bad.stdout)
+
+        # 2. TeX inline unescaping + cite/ref stripping + comment env exclusion
+        tex_raw = (
+            r"\begin{document}\section{Intro}"
+            r"Error is 12.5\% and -3.2\,\% at 15\,ms and 4.5\,m/s \cite{Smith_2020} and \ref{fig:3.1}. "
+            r"\begin{comment}\cite{Commented2019}\end{comment}"
+            r"\section{Список литературы}Author --- 2020. \end{document}"
+        )
+        secs = strip_tex_for_prose(tex_raw)
+        prose = secs[0].paragraphs[0]
+        self.assertNotIn("Smith_2020", prose)
+        self.assertNotIn("fig:3.1", prose)
+        facts = extract_facts(prose, lang="en", raw_tex=tex_raw)
+        self.assertIn("12.5%", facts["percents"])
+        self.assertIn("-3.2%", facts["percents"])
+        self.assertIn("15 ms", facts["units"])
+        self.assertIn("4.5 m/s", facts["units"])
+        self.assertNotIn("3.1", facts["decimals"])
+        self.assertEqual(extract_tex_citations(tex_raw), {"Smith_2020"})
+
+        # TeX bibliography --- does NOT fail --strict
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "bib.tex"
+            tf.write_text(
+                "\\begin{document}\n\\section{Введение}\nЭтот текст описывает результаты эксперимента без штампов и без длинного тире.\n\n"
+                "\\section{Список литературы}\nИванов И. --- Работа по теме, 2021.\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            r_tex = run_script("audit_style_ru.py", "--input", str(tf), "--strict")
+            self.assertEqual(r_tex.returncode, 0, r_tex.stdout + r_tex.stderr)
+
+        # 3. DOCX <w:tab/> TOC + STOP_HEADINGS before start + mc:AlternateContent deduplication
+        docx_toc_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <w:body>
+    <w:p><w:r><w:t>Оглавление</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Список литературы</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>12</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Введение</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Основной абзац с достаточной длиной текста для корректного разбора в аудите.</w:t></w:r></w:p>
+    <w:p><mc:AlternateContent><mc:Choice><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></mc:Choice><mc:Fallback><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></mc:Fallback></mc:AlternateContent></w:p>
+    <w:p><w:r><w:t>5. Список литературы</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Петров И. Статья, которая не должна попадать в аудит основного текста.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            dpath = Path(td) / "toc.docx"
+            with zipfile.ZipFile(dpath, "w") as z:
+                z.writestr("word/document.xml", docx_toc_xml)
+            dsecs, _ = extract_docx_sections(dpath)
+            joined = " ".join(p for s in dsecs for p in s.paragraphs)
+            self.assertIn("Основной абзац", joined)
+            self.assertNotIn("Оглавление", joined)
+            self.assertNotIn("Петров И.", joined)
+            # check_docx_preservation deduplicates mc:AlternateContent oMath and checks endnotes
+            from check_docx_preservation import extract_docx_state
+            st = extract_docx_state(dpath)
+            self.assertEqual(len(st["maths_xml"]), 1)
+
+        # 4. Endnote deletion & --strict on check_docx_preservation.py
+        en_b = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>
+</w:body></w:document>"""
+        en_a = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>Text $x^2$</w:t></w:r></w:p>
+</w:body></w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            fb, fa = Path(td) / "b.docx", Path(td) / "a.docx"
+            with zipfile.ZipFile(fb, "w") as z:
+                z.writestr("word/document.xml", en_b)
+            with zipfile.ZipFile(fa, "w") as z:
+                z.writestr("word/document.xml", en_a)
+            r_en = run_script("check_docx_preservation.py", "--before", str(fb), "--after", str(fa))
+            self.assertEqual(r_en.returncode, 1)
+            self.assertIn("концевые сноски", r_en.stdout)
+            self.assertIn("$x", r_en.stdout)
+            # --strict exits 1 on [WARN]-only (no [ERR])
+            fa_warn = Path(td) / "aw.docx"
+            with zipfile.ZipFile(fa_warn, "w") as z:
+                z.writestr(
+                    "word/document.xml",
+                    en_b.replace("Text", "Text $x^2$"),
+                )
+            r_warn_nostrict = run_script("check_docx_preservation.py", "--before", str(fb), "--after", str(fa_warn))
+            self.assertEqual(r_warn_nostrict.returncode, 0)
+            r_warn_strict = run_script("check_docx_preservation.py", "--before", str(fb), "--after", str(fa_warn), "--strict")
+            self.assertEqual(r_warn_strict.returncode, 1)
+
+        # 5. Markdown fenced code skipped + bold_leads + empty file strict + --json schema
+        with tempfile.TemporaryDirectory() as td:
+            mdf = Path(td) / "note.md"
+            mdf.write_text(
+                "Clean intro sentence with ordinary academic phrasing.\n\n"
+                "```python\n# delve tapestry showcase — $x$\nx = 1\n```\n",
+                encoding="utf-8",
+            )
+            r_md = run_script("audit_style_en.py", "--input", str(mdf), "--json")
+            self.assertEqual(r_md.returncode, 0, r_md.stderr)
+            md_data = json.loads(r_md.stdout)
+            self.assertEqual(md_data["files"][0]["metrics"]["cleanliness"], 100)
+
+            empty = Path(td) / "empty.txt"
+            empty.write_text("", encoding="utf-8")
+            r_emp = run_script("audit_style_en.py", "--input", str(empty), "--strict", "--json")
+            self.assertEqual(r_emp.returncode, 1)
+            self.assertEqual(json.loads(r_emp.stdout)["files"][0]["metrics"]["cleanliness"], 0)
+
+            bld = Path(td) / "bold.md"
+            bld.write_text(
+                "- **Speed:** runs very fast on modern CPUs today.\n"
+                "- **Memory:** uses little RAM during normal audits.\n"
+                "- **Safety:** checks formulas before writing files.\n",
+                encoding="utf-8",
+            )
+            r_bld = run_script("audit_style_en.py", "--input", str(bld), "--json")
+            bld_data = json.loads(r_bld.stdout)
+            self.assertIn("bold-lead-list", bld_data["files"][0]["metrics"]["cliche_totals"])
+
+        # 6. check_latex_preservation: % \begin{verbatim}, comment env, \verb, REF_COMMANDS*, COLORED_STYLE_RE[short]
+        tex_tricky = "% \\begin{verbatim}\n% $leaked$\n\\begin{verbatim}\nreal % code\n\\end{verbatim}\n\\begin{comment}\n$ignored$ {\n\\end{comment}\n\\verb|keep_me| \\citet*{A} \\include{ch1} \\section[Short]{\\textcolor{blue}{Title}}\n"
+        ext_tricky = tex_extract(tex_tricky)
+        kinds_vals = [f"{k}:{v}" for k, v in ext_tricky]
+        self.assertFalse(any("$leaked$" in x or "$ignored$" in x for x in kinds_vals))
+        self.assertTrue(any(x == "inline_verb:\\verb|keep_me|" for x in kinds_vals))
+        self.assertTrue(any("citet*" in x for x in kinds_vals))
+        self.assertTrue(any("include{ch1}" in x for x in kinds_vals))
+        self.assertEqual(check_structure(tex_tricky), [])
+        self.assertTrue(find_colored_headings_or_boxes(tex_tricky))
+
+        # 7. split_sentences, MATTR, signed Fact Lock, cross-refs, author-year, qualifiers, 2-char homoglyphs, Lastde
+        self.assertEqual(len(split_sentences("Петров А. И. показал результат. Второй тезис ясен.")), 2)
+        self.assertEqual(len(split_sentences('"Это утверждение верно." Следующая фраза идёт дальше.')), 2)
+        self.assertAlmostEqual(compute_mattr("alpha beta 12.5 99.1 alpha"), 2.0 / 3.0, places=5)
+        f_r2 = extract_facts(
+            "Delta -0.45, -2.8e-4, -10 °C, 1,200 rows, в таблице 2 и Eq. (4), [1; 2], [3, с. 15], "
+            "Smith et al. (2020), (see Jones, 2021; Müller et al., 2022).",
+            lang="en",
+        )
+        self.assertIn("-0.45", f_r2["decimals"])
+        self.assertNotIn("1.200", f_r2["decimals"])
+        self.assertIn("-2.8e-4", f_r2["sci_nums"])
+        self.assertIn("-10 °C", f_r2["units"])
+        self.assertIn("таблице 2", f_r2["cross_refs"])
+        self.assertIn("eq. 4", f_r2["cross_refs"])
+        self.assertTrue({"1", "2", "3"}.issubset(f_r2["citations"]))
+        self.assertEqual(len(f_r2["author_years"]), 3)
+        q_ru = extract_qualifiers("Это необходимое и достаточное условие.", lang="ru")
+        self.assertEqual(q_ru.get("необходимое и достаточное"), 1)
+        self.assertNotIn("достаточн*", q_ru)
+        q_en = extract_qualifiers("Necessary and sufficient condition, if and only if x > 0.", lang="en")
+        self.assertEqual(q_en.get("necessary and sufficient"), 1)
+        self.assertNotIn("sufficient condition", q_en)
+        self.assertNotIn("only", q_en)
+        self.assertIn("нa", find_homoglyphs("нa сайте"))
+        self.assertLess(_compute_lastde_mde([-1.0, -3.5, -0.4, -2.2, -4.1, -0.9, -2.8, -1.6] * 5), 0.0)
+
+    def test_round3_audit_fixes(self) -> None:
+        import json
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import (
+            extract_docx_sections,
+            extract_tex_citations,
+            is_section_heading,
+            make_chunks,
+            strip_tex_for_prose,
+        )
+        from check_docx_preservation import extract_docx_state, find_colored_tables
+        from check_latex_preservation import extract as tex_extract
+
+        # 1. make_chunks preserves terminal punctuation on overlong paragraphs
+        long_p = " ".join(["Первое предложение описывает метод (табл. 1)."] * 30)
+        chunks = make_chunks([long_p], target_chars=600)
+        self.assertGreaterEqual(len(chunks), 3)
+        joined = " ".join(chunks)
+        self.assertEqual(joined.count("."), long_p.count("."))
+
+        # 2. TeX trailing % after \end{comment}/\end{verbatim} and % \begin{verbatim} before live prose
+        tricky_tex = (
+            "\\begin{comment}\nignored\n\\end{comment} % $leak1$\n"
+            "\\begin{verbatim}\ncode\n\\end{verbatim} % $leak2$\n"
+            "\\begin{comment}one\\end{comment} % $leak3$\n"
+            "\\begin{verbatim}one\\end{verbatim} % $leak4$\n"
+        )
+        self.assertFalse(any("$leak" in v for _, v in tex_extract(tricky_tex)))
+        commented_verb = (
+            "\\begin{document}\n\\section{Intro}\n"
+            "% \\begin{verbatim}\n"
+            "Живой научный абзац с цитатой \\cite{Real2024} и достаточной длиной текста.\n\n"
+            "\\begin{verbatim}\ncode line\n\\end{verbatim}\n\\end{document}\n"
+        )
+        secs_cv = strip_tex_for_prose(commented_verb)
+        self.assertTrue(any("Живой научный абзац" in p for s in secs_cv for p in s.paragraphs))
+        self.assertEqual(extract_tex_citations(commented_verb), {"Real2024"})
+
+        # 3. find_invisible skips UTF-8 BOM, TeX comments, and references
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "bom.tex"
+            tf.write_text(
+                "\ufeff\\begin{document}\n\\section{Intro}\n"
+                "Clean academic prose without invisible characters or clichés here. % \u200b\n\n"
+                "\\section{References}\nAuthor\u00adName 2024.\n\\end{document}\n",
+                encoding="utf-8",
+            )
+            r_bom = run_script("audit_style_en.py", "--input", str(tf), "--strict", "--json")
+            self.assertEqual(r_bom.returncode, 0, r_bom.stdout + r_bom.stderr)
+            self.assertEqual(json.loads(r_bom.stdout)["files"][0]["metrics"]["hygiene"]["invisible"], {})
+
+        # 4. DOCX styles.xml (numeric styleId, outlineLvl 0..8 vs 9, title exclusion), author header, List of References, captions
+        styles_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="t1"><w:name w:val="Title"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="toc1"><w:name w:val="TOC Heading"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>
+</w:styles>"""
+        doc_s_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="t1"/></w:pPr><w:r><w:t>Paper Title Here</w:t></w:r></w:p>
+    <w:p><w:r><w:t>1 student, a.b@example.edu, https://orcid.org/0000-0001-2345-6789</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="toc1"/></w:pPr><w:r><w:t>Contents</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>Custom Data Section</w:t></w:r></w:p>
+    <w:p><w:r><w:t>This paragraph explains the dataset structure with enough words for analysis.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Рис.1. Подпись рисунка без пробела после точки.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Table A1. Appendix table caption that should be skipped.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>List of References</w:t></w:r></w:p>
+    <w:p><w:r><w:t>[1] Reference entry that must never enter prose audit.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "styled.docx"
+            with zipfile.ZipFile(sp, "w") as z:
+                z.writestr("word/styles.xml", styles_xml)
+                z.writestr("word/document.xml", doc_s_xml)
+            secs_s, _ = extract_docx_sections(sp)
+            self.assertEqual([s.title for s in secs_s], ["Custom Data Section"])
+            joined_s = " ".join(p for s in secs_s for p in s.paragraphs)
+            self.assertNotIn("orcid", joined_s)
+            self.assertNotIn("Рис.1", joined_s)
+            self.assertNotIn("Table A1", joined_s)
+            self.assertNotIn("Reference entry", joined_s)
+        self.assertFalse(is_section_heading("1. Разработана методика."))
+        self.assertFalse(is_section_heading("10 лет назад метод не работал"))
+        self.assertTrue(is_section_heading("Результаты и обсуждение"))
+
+        # 5. check_docx_preservation: <w:br/> no false homoglyph, txbxContent no double count, gray borders allowed
+        txbx_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl><w:tblPr><w:tblBorders>
+      <w:top w:val="single" w:color="D9D9D9"/><w:bottom w:val="single" w:color="B8B8B8"/>
+    </w:tblBorders></w:tblPr><w:tr><w:tc><w:p>
+      <w:r><w:rPr><w:color w:val="292929"/></w:rPr><w:t>Шум гаммы</w:t><w:br/><w:t>s = 0,4</w:t></w:r>
+    </w:p></w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:t>Outer </w:t></w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Box — text</w:t></w:r></w:p></w:txbxContent></w:drawing></w:p>
+  </w:body>
+</w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td) / "txbx.docx"
+            with zipfile.ZipFile(tp, "w") as z:
+                z.writestr("word/document.xml", txbx_xml)
+            st = extract_docx_state(tp)
+            self.assertEqual(st["hygiene"]["homoglyphs"], [])
+            self.assertEqual(st["hygiene"]["colored_tables"], [])
+            self.assertEqual(st["hygiene"]["em_dashes"], 1)
+
+        # 6. docx_patch: empty bold rPr ignored, nested default xmlns not hoisted, smartTag protected
+        edge_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:rPr><w:b/></w:rPr></w:r><w:r><w:t>Normal text.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Before </w:t></w:r><w:smartTag><w:r><w:t>2024</w:t></w:r></w:smartTag></w:p>
+    <w:p><w:r><w:t>Plain</w:t></w:r><svg xmlns="http://www.w3.org/2000/svg"/></w:p>
+  </w:body>
+</w:document>"""
+        with tempfile.TemporaryDirectory() as td:
+            es = Path(td) / "edge.docx"
+            ee = Path(td) / "edge.json"
+            ep = Path(td) / "edge_pat.json"
+            eo = Path(td) / "edge_out.docx"
+            with zipfile.ZipFile(es, "w") as z:
+                z.writestr("word/document.xml", edge_xml)
+            run_script("docx_patch.py", "extract", "--input", str(es), "--out", str(ee))
+            items = json.loads(ee.read_text(encoding="utf-8"))
+            self.assertTrue(items[0]["editable"])
+            self.assertFalse(items[1]["editable"])  # w:smartTag
+            self.assertFalse(items[2]["editable"])  # nested svg
+            ep.write_text(json.dumps({"0": "Updated normal.", "1": "SKIP"}), encoding="utf-8")
+            run_script("docx_patch.py", "apply", "--input", str(es), "--patch", str(ep), "--out", str(eo))
+            with zipfile.ZipFile(eo) as z:
+                ox = z.read("word/document.xml").decode("utf-8")
+            self.assertIn("Updated normal.", ox)
+            self.assertNotIn("<w:b/", ox)
+            self.assertNotIn("<w:b ", ox)
+            self.assertNotIn('xmlns="http://www.w3.org/2000/svg"', ox[:ox.find(">", ox.find("<w:document")) + 1])
+
+    def test_round4_audit_fixes(self) -> None:
+        import json
+        import xml.etree.ElementTree as ET
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import (
+            _CAPTION_LINE_RE,
+            _is_author_header,
+            _is_docx_heading,
+            _split_sentences_preserve_punct,
+            extract_docx_element_text,
+            find_homoglyphs,
+            is_section_heading,
+            load_document,
+        )
+
+        # 1. _CAPTION_LINE_RE distinguishes real prose (incl. ranges) from captions (incl. 1a:)
+        for prose_ln in (
+            "Table 1 summarizes the results across five wells.",
+            "Figure 2 illustrates the ablation curves.",
+            "Таблица 3 содержит итоговые оценки.",
+            "Рис. 2 показывает рост ошибки.",
+            "Table 1.2 shows the baseline score.",
+            "Рис. 1–3 показывают устойчивость решения.",
+            "Table 1-2 compare baseline and proposed methods.",
+        ):
+            self.assertIsNone(_CAPTION_LINE_RE.match(prose_ln), prose_ln)
+        for cap_ln in (
+            "Рис.1. Подпись рисунка без пробела.",
+            "Рис. 1 — 2D-карта распределения.",
+            "Table A1. Appendix caption.",
+            "Figure 1a: Distribution of residuals.",
+            "Table 2",
+        ):
+            self.assertIsNotNone(_CAPTION_LINE_RE.match(cap_ln), cap_ln)
+
+        # 2. _split_sentences_preserve_punct keeps exact offsets on double spaces & multi-dot abbreviations
+        s_ds = _split_sentences_preserve_punct(
+            "А.  И. Петров показал новый результат. Второе предложение тоже важное. Третье предложение завершает абзац."
+        )
+        self.assertEqual(len(s_ds), 3)
+        self.assertTrue(s_ds[-1].endswith("абзац."))
+        s_te = _split_sentences_preserve_punct(
+            "Это, т. е. описанный выше метод, работает стабильно. Второе предложение идёт дальше."
+        )
+        self.assertEqual(len(s_te), 2)
+
+        # 3. extract_docx_element_text separates OMML sub/sup/frac and skips drawing/txbxContent
+        p_omml = ET.fromstring(
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            '<w:r><w:t>Максимальная мощность </w:t></w:r>'
+            '<m:oMath><m:sSub><m:e><m:r><m:t>P</m:t></m:r></m:e><m:sub><m:r><m:t>макс</m:t></m:r></m:sub></m:sSub>'
+            '<m:f><m:num><m:r><m:t>Q</m:t></m:r></m:num><m:den><m:r><m:t>ср</m:t></m:r></m:den></m:f></m:oMath>'
+            '<w:r><w:t> и архитектура модели</w:t></w:r>'
+            '<w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>InputLayer</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>'
+            '</w:p>'
+        )
+        ext_txt = extract_docx_element_text(p_omml)
+        self.assertEqual(find_homoglyphs(ext_txt), [])
+        self.assertNotIn("InputLayer", ext_txt)
+        self.assertNotRegex(ext_txt, r" {2,}")
+        p_inline = ET.fromstring(
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            '<w:r><w:t>Значение </w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>'
+            '<w:r><w:t> равно пяти.</w:t></w:r></w:p>'
+        )
+        self.assertEqual(extract_docx_element_text(p_inline, include_math=False), "Значение равно пяти.")
+        p_punct = ET.fromstring(
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            '<w:r><w:t>где </w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>'
+            '<w:r><w:t>, а также</w:t></w:r></w:p>'
+        )
+        self.assertEqual(extract_docx_element_text(p_punct, include_math=True), "где x, а также")
+        # Empty/whitespace OMML & edge-spaced <m:t> produce no synthetic double spaces
+        for bad_xml in (
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:r><w:t>a </w:t></w:r><m:oMath/><w:r><w:t> b</w:t></w:r></w:p>',
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:r><w:t>a </w:t></w:r><m:oMath><m:r><m:t> </m:t></m:r></m:oMath><w:r><w:t> b</w:t></w:r></w:p>',
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:r><w:t>a </w:t></w:r><m:oMath><m:r><m:t> x </m:t></m:r></m:oMath><w:r><w:t> b</w:t></w:r></w:p>',
+        ):
+            self.assertNotRegex(extract_docx_element_text(ET.fromstring(bad_xml)), r" {2,}")
+        # Round 7 regression cases: glue before OMML, whitespace-only OMML, multi-space runs, parentheses, oMathPara siblings
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><w:r><w:t>Значение</w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>равно</w:t></w:r></w:p>')),
+            "Значение x равно",
+        )
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><w:r><w:t>Значение</w:t></w:r><m:oMath><m:r><m:t> x </m:t></m:r></m:oMath><w:r><w:t>равно</w:t></w:r></w:p>')),
+            "Значение x равно",
+        )
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><m:oMathPara><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath><m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath></m:oMathPara></w:p>')),
+            "x=1 y=2",
+        )
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><w:r><w:t>слово</w:t></w:r><m:oMath><m:r><m:t> </m:t></m:r></m:oMath><w:r><w:t>дальше</w:t></w:r></w:p>')),
+            "слово дальше",
+        )
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><w:r><w:t>a </w:t></w:r><m:oMath><m:r><m:t> </m:t></m:r><m:r><m:t> </m:t></m:r><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t> b</w:t></w:r></w:p>')),
+            "a x b",
+        )
+        self.assertEqual(
+            extract_docx_element_text(ET.fromstring(f'<w:p {ns}><w:r><w:t>метод (</w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>)</w:t></w:r></w:p>')),
+            "метод (x)",
+        )
+        # USD amounts and adjacent $ENV/$VAR tokens must NOT trigger LATEX_LEAK_RE
+        from audit_common import LATEX_LEAK_RE
+        for clean_usd in (
+            "Runs cost $500 and total stayed below $1200, or from $50 to $100.",
+            "price is $USD or $10",
+            "Prices are listed in $USD and $EUR.",
+            "Set $CUDA_VISIBLE_DEVICES and $HF_HOME in the environment.",
+            "In Excel, $A$1 and $B$2 are absolute cell references.",
+            "Path is $HOME/$USER/bin and $HOME/${USER}/bin.",
+            "Use $Basic ($10) or $USD ($-10) or $PATH:$HOME.",
+            "Price $USD,$-5",
+        ):
+            self.assertEqual(LATEX_LEAK_RE.findall(clean_usd), [], clean_usd)
+        for bad_tex_leak in (
+            "$x$", "$a$", "$x^2$", "$2^n$", "$2^{n}$", "$2^{10}$",
+            "$10^{-4}$", "$1_{A}$", "$n$-th", "($10^{-4}$)",
+            "costs $500 and $x$", "costs $500 and $10^{-4}$",
+            "$p < 0.05$", "$R^2 = 0.95$", "$\\alpha here", "$$x$$",
+        ):
+            self.assertTrue(LATEX_LEAK_RE.search(bad_tex_leak), bad_tex_leak)
+        # Separate space run after skipped math resets skipped_math
+        p_sep = ET.fromstring(
+            '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            '<w:r><w:t>где </w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>'
+            '<w:r><w:t> </w:t></w:r><w:r><w:t> равно</w:t></w:r></w:p>'
+        )
+        self.assertEqual(extract_docx_element_text(p_sep, include_math=False), "где  равно")
+
+        # 4. UTF-8 BOM handled in .md, .txt, standalone .tex, and docx_patch.py patch.json
+        with tempfile.TemporaryDirectory() as td:
+            md_bom = Path(td) / "bom.md"
+            md_bom.write_bytes("\ufeff# Introduction\n\nClean academic paragraph without invisible markers.\n".encode("utf-8"))
+            secs_md, _ = load_document(md_bom)[:2]
+            self.assertEqual(secs_md[0].title, "Introduction")
+
+            tex_bom = Path(td) / "ch1.tex"
+            tex_bom.write_bytes("\ufeffClean standalone chapter text without document wrapper or clichés.\n".encode("utf-8"))
+            r_tb = run_script("audit_style_en.py", "--input", str(tex_bom), "--strict", "--json")
+            self.assertEqual(r_tb.returncode, 0, r_tb.stdout + r_tb.stderr)
+
+            txt_bom = Path(td) / "note.txt"
+            txt_bom.write_bytes("\ufeffClean academic paragraph without invisible markers.\n".encode("utf-8"))
+            r_xb = run_script("audit_style_en.py", "--input", str(txt_bom), "--strict", "--json")
+            self.assertEqual(r_xb.returncode, 0, r_xb.stdout + r_xb.stderr)
+
+            src_d = Path(td) / "src.docx"
+            dst_d = Path(td) / "dst.docx"
+            pat_bom = Path(td) / "patch_bom.json"
+            with zipfile.ZipFile(src_d, "w") as z:
+                z.writestr(
+                    "word/document.xml",
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:body><w:p><w:r><w:t>Old</w:t></m:t></w:r></w:p></w:body></w:document>'.replace("</m:t>", ""),
+                )
+            pat_bom.write_bytes('\ufeff{"0": "New"}'.encode("utf-8"))
+            r_pb = run_script("docx_patch.py", "apply", "--input", str(src_d), "--patch", str(pat_bom), "--out", str(dst_d))
+            self.assertEqual(r_pb.returncode, 0, r_pb.stdout + r_pb.stderr)
+
+        # 5. Heading edge cases
+        self.assertTrue(is_section_heading("# Introduction."))
+        self.assertTrue(is_section_heading("Глава 1 Обзор литературы"))
+        self.assertTrue(is_section_heading("Глава 1. Обзор литературы"))
+        self.assertTrue(is_section_heading("ГЛАВА 2. МЕТОДЫ ИССЛЕДОВАНИЯ"))
+        self.assertTrue(is_section_heading("Chapter 1 Introduction"))
+        self.assertTrue(is_section_heading("Chapter 2: Background"))
+        self.assertTrue(is_section_heading("Section 3.1 Experimental Setup"))
+        self.assertTrue(is_section_heading("Section 3.1.2 Setup"))
+        self.assertTrue(is_section_heading("Глава 1.2.3 Подробности"))
+        self.assertFalse(is_section_heading("глава 1 обзор с маленькой"))
+        self.assertFalse(is_section_heading("#include <QString>"))
+        self.assertFalse(is_section_heading("#pragma once"))
+        self.assertFalse(is_section_heading("#1. First item."))
+        self.assertFalse(is_section_heading("2024 Annual Report"))
+        self.assertFalse(is_section_heading("150 Patients Enrolled"))
+        self.assertTrue(_is_docx_heading("Protocol Section", "protocol", 0))
+        self.assertTrue(_is_author_header("Subtitle", "подзаголовок"))
+
+
+
 
 
 if __name__ == "__main__":

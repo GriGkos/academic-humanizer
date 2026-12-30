@@ -14,6 +14,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audit_common import blank_tex_comments_and_code_envs  # noqa: E402
+
 MATH_ENV_NAMES = (
     r"equation\*?|align\*?|alignat\*?|gather\*?|multline\*?|"
     r"flalign\*?|eqnarray\*?|math|displaymath|split|aligned|gathered|"
@@ -33,12 +36,13 @@ MATH_ENV = re.compile(
 )
 DISPLAY_BRACKET = re.compile(r"\\\[.*?\\\]", re.DOTALL)
 INLINE_PAREN = re.compile(r"\\\(.*?\\\)", re.DOTALL)
-DOUBLE_DOLLAR = re.compile(r"(?<!\\)\$\$.*?(?<!\\)\$\$", re.DOTALL)
-SINGLE_DOLLAR = re.compile(r"(?<!\\)(?<!\$)\$(?!\$).*?(?<!\\)(?<!\$)\$(?!\$)", re.DOTALL)
+DOUBLE_DOLLAR = re.compile(r"(?<!\\)(?:\\\\)*\$\$.*?(?<!\\)(?:\\\\)*\$\$", re.DOTALL)
+SINGLE_DOLLAR = re.compile(r"(?<!\\)(?:\\\\)*(?<!\$)\$(?!\$).*?(?<!\\)(?:\\\\)*(?<!\$)\$(?!\$)", re.DOTALL)
 REF_COMMANDS = re.compile(
-    r"\\(?:cite|citet|citep|autocite|parencite|textcite|ref|eqref|"
-    r"autoref|cref|Cref|label|includegraphics|input|bibliography|"
-    r"addbibresource)\b(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}",
+    r"\\(?:cite|citet|citep|autocite|parencite|textcite|citealp|citealt|"
+    r"footcite|fullcite|ref|eqref|pageref|"
+    r"autoref|cref|Cref|label|includegraphics|input|include|bibliography|"
+    r"addbibresource)\*?(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}",
     re.DOTALL,
 )
 COLORED_TABLE_RE = re.compile(
@@ -47,18 +51,18 @@ COLORED_TABLE_RE = re.compile(
     r"\\usepackage(?:\s*\[[^\]]*\])?\s*\{colortbl\})"
 )
 COLORED_STYLE_RE = re.compile(
-    r"(?:\\(?:section|subsection|subsubsection|chapter)\*?\s*\{[^{}]*\\(?:textcolor|color)\b|"
+    r"(?:\\(?:section|subsection|subsubsection|chapter)\*?(?:\s*\[[^\]]*\])?\s*\{[^{}]*\\(?:textcolor|color)\b|"
     r"\\titleformat\b[^\n]*\\color\b|"
     r"\\begin\{tcolorbox\}|\\usepackage(?:\s*\[[^\]]*\])?\s*\{tcolorbox\})"
 )
 
 
+INLINE_VERB = re.compile(r"\\verb\*?(.)(?:(?!\1).)*\1")
+
+
 def strip_comments(text: str) -> str:
-    """Remove unescaped TeX comments line by line so % $ cannot break math matching."""
-    out = []
-    for ln in text.splitlines():
-        out.append(re.sub(r"(?<!\\)%.*", "", ln))
-    return "\n".join(out)
+    """Remove unescaped TeX comments and comment environments without breaking code envs or \\verb."""
+    return blank_tex_comments_and_code_envs(text)
 
 
 def normalize(s: str) -> str:
@@ -70,6 +74,7 @@ def extract(text: str) -> list[tuple[str, str]]:
     spans: list[tuple[int, int, str, str]] = []
     for kind, pattern in (
         ("code_env", CODE_ENV),
+        ("inline_verb", INLINE_VERB),
         ("math_env", MATH_ENV),
         ("math_display", DISPLAY_BRACKET),
         ("math_double_dollar", DOUBLE_DOLLAR),
@@ -86,12 +91,11 @@ def extract(text: str) -> list[tuple[str, str]]:
 
 def check_structure(text: str) -> list[str]:
     clean = strip_comments(text)
-    # Remove verbatim/code blocks before brace checks
-    clean_nocode = CODE_ENV.sub("", clean)
+    clean_nocode = INLINE_VERB.sub("", CODE_ENV.sub("", clean))
     issues: list[str] = []
 
-    opens = len(re.findall(r"(?<!\\)\{", clean_nocode))
-    closes = len(re.findall(r"(?<!\\)\}", clean_nocode))
+    opens = len(re.findall(r"(?<!\\)(?:\\\\)*\{", clean_nocode))
+    closes = len(re.findall(r"(?<!\\)(?:\\\\)*\}", clean_nocode))
     if opens != closes:
         issues.append(f"Дисбаланс фигурных скобок: '{{'={opens}, '}}'={closes}")
 
@@ -139,8 +143,8 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     try:
-        old_text = args.before.read_text(encoding="utf-8")
-        new_text = args.after.read_text(encoding="utf-8")
+        old_text = args.before.read_text(encoding="utf-8-sig")
+        new_text = args.after.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         print(f"Не удалось прочитать входные файлы: {exc}", file=sys.stderr)
         return 2

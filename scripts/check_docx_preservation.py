@@ -21,9 +21,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from audit_common import M_NS, W_NS, find_homoglyphs, find_invisible  # noqa: E402
+from audit_common import (  # noqa: E402
+    LATEX_LEAK_RE,
+    M_NS,
+    W_NS,
+    find_homoglyphs,
+    find_invisible,
+    iter_docx_without_fallback,
+)
 
-LATEX_LEAK_RE = re.compile(r"(?:\\(?:leq|geq|gg|ll|approx|cdot|alpha|beta|gamma|sigma|Delta|frac|sum|int)\b|\$\$)")
 COLORED_TBL_STYLE_RE = re.compile(
     r"(?:accent|color|shading|medium|dark|light(?:grid|list|shading)|gridtable[2-7]|listtable[2-7]|plaintable[1-5])",
     re.IGNORECASE,
@@ -105,7 +111,13 @@ def find_colored_tables(tables: list[ET.Element]) -> list[str]:
                     col = (edge.get(f"{W_NS}color") or "").strip().lower()
                     tcol = (edge.get(f"{W_NS}themeColor") or "").strip().lower()
                     if col and col not in NEUTRAL_COLORS:
-                        border_colors.add(f"#{col.upper()}")
+                        # Allow achromatic gray table borders (e.g. #D9D9D9, #B8B8B8, #666666) while flagging chromatic/white ones.
+                        if re.fullmatch(r"[0-9a-f]{6}", col):
+                            r, g, b = int(col[0:2], 16), int(col[2:4], 16), int(col[4:6], 16)
+                            if (max(r, g, b) - min(r, g, b)) >= 24 or min(r, g, b) >= 245:
+                                border_colors.add(f"#{col.upper()}")
+                        else:
+                            border_colors.add(f"#{col.upper()}")
                     elif tcol and tcol not in NEUTRAL_THEME_COLORS:
                         border_colors.add(f"theme:{tcol}")
         if border_colors:
@@ -113,13 +125,12 @@ def find_colored_tables(tables: list[ET.Element]) -> list[str]:
 
         font_colors: set[str] = set()
         for col_el in tbl.iter(f"{W_NS}color"):
-            # Only run-level text color (inside w:rPr)
-            val = (col_el.get(f"{W_NS}val") or "").strip().lower()
-            tcol = (col_el.get(f"{W_NS}themeColor") or "").strip().lower()
-            if val and val not in NEUTRAL_COLORS:
-                font_colors.add(f"#{val.upper()}")
-            elif tcol and tcol not in NEUTRAL_THEME_COLORS:
-                font_colors.add(f"theme:{tcol}")
+            lbl = _is_non_black_text_color(
+                col_el.get(f"{W_NS}val") or "",
+                col_el.get(f"{W_NS}themeColor") or "",
+            )
+            if lbl:
+                font_colors.add(lbl)
         if font_colors:
             reasons.append(f"цветной/белый шрифт ({', '.join(sorted(font_colors)[:4])})")
 
@@ -265,20 +276,24 @@ def extract_docx_state(path: Path) -> dict:
         names = set(z.namelist())
         doc_tree = ET.fromstring(z.read("word/document.xml"))
         fn_tree = ET.fromstring(z.read("word/footnotes.xml")) if "word/footnotes.xml" in names else None
+        en_tree = ET.fromstring(z.read("word/endnotes.xml")) if "word/endnotes.xml" in names else None
         styles_tree = ET.fromstring(z.read("word/styles.xml")) if "word/styles.xml" in names else None
         core_xml = z.read("docProps/core.xml").decode("utf-8", errors="replace") if "docProps/core.xml" in names else ""
 
     body = doc_tree.find(f"{W_NS}body")
     assert body is not None, f"Missing w:body in {path}"
 
-    maths_nodes = list(body.iter(f"{M_NS}oMath"))
+    maths_nodes = [n for n in iter_docx_without_fallback(body) if n.tag == f"{M_NS}oMath"]
+    for extra_tree in (fn_tree, en_tree):
+        if extra_tree is not None:
+            maths_nodes.extend(n for n in iter_docx_without_fallback(extra_tree) if n.tag == f"{M_NS}oMath")
     maths_txt = [extract_math_text(om) for om in maths_nodes]
     maths_xml = [normalize_math_xml(om) for om in maths_nodes]
 
     fn_refs = [
         ref.get(f"{W_NS}id")
-        for ref in body.iter(f"{W_NS}footnoteReference")
-        if ref.get(f"{W_NS}id") not in ("-1", "0", None)
+        for ref in iter_docx_without_fallback(body)
+        if ref.tag == f"{W_NS}footnoteReference" and ref.get(f"{W_NS}id") not in ("-1", "0", None)
     ]
     fn_defs = []
     if fn_tree is not None:
@@ -287,18 +302,69 @@ def extract_docx_state(path: Path) -> dict:
             if fid not in ("-1", "0", None):
                 fn_defs.append(fid)
 
-    drawings = list(body.iter(f"{W_NS}drawing"))
+    en_refs = [
+        ref.get(f"{W_NS}id")
+        for ref in iter_docx_without_fallback(body)
+        if ref.tag == f"{W_NS}endnoteReference" and ref.get(f"{W_NS}id") not in ("-1", "0", None)
+    ]
+    en_defs = []
+    if en_tree is not None:
+        for en in en_tree.findall(f"{W_NS}endnote"):
+            eid = en.get(f"{W_NS}id")
+            if eid not in ("-1", "0", None):
+                en_defs.append(eid)
+
+    drawings = [n for n in iter_docx_without_fallback(body) if n.tag == f"{W_NS}drawing"]
     tables = list(body.iter(f"{W_NS}tbl"))
     table_numbers: list[list[str]] = []
     for tbl in tables:
         txt = " ".join(t.text for t in tbl.iter(f"{W_NS}t") if t.text)
         table_numbers.append(re.findall(r"\d+(?:[.,]\d+)?", txt))
 
+    def _para_text_no_nested_p(p_el: ET.Element, include_math: bool) -> str:
+        parts: list[str] = []
+
+        def _walk(node: ET.Element, is_root: bool = False) -> None:
+            if not is_root and node.tag == f"{W_NS}p":
+                # Nested w:p inside w:txbxContent is emitted on its own pass — avoid double counting!
+                return
+            if node.tag == "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent":
+                choice = node.find("{http://schemas.openxmlformats.org/markup-compatibility/2006}Choice")
+                if choice is not None:
+                    _walk(choice)
+                    return
+            if node.tag in (f"{M_NS}oMath", f"{M_NS}oMathPara"):
+                if include_math:
+                    for t in node.iter(f"{M_NS}t"):
+                        if t.text:
+                            parts.append(t.text)
+                else:
+                    parts.append(" ")
+                return
+            if node.tag == f"{W_NS}t":
+                if node.text:
+                    parts.append(node.text)
+                return
+            if node.tag == f"{W_NS}tab":
+                parts.append("\t")
+                return
+            if node.tag in (f"{W_NS}br", f"{W_NS}cr"):
+                parts.append("\n")
+                return
+            for ch in node:
+                _walk(ch)
+
+        _walk(p_el, is_root=True)
+        return "".join(parts)
+
     plain_paras = []
-    for p in body.iter(f"{W_NS}p"):
-        t = "".join(x.text for x in p.iter() if x.tag in (f"{W_NS}t", f"{M_NS}t") and x.text)
-        if t.strip():
-            plain_paras.append(t)
+    prose_paras = []
+    for p in iter_docx_without_fallback(body):
+        if p.tag == f"{W_NS}p":
+            t = _para_text_no_nested_p(p, include_math=True)
+            if t.strip():
+                plain_paras.append(t)
+                prose_paras.append(_para_text_no_nested_p(p, include_math=False))
     full_text = "\n".join(plain_paras)
 
     cited_nums: set[int] = set()
@@ -309,16 +375,17 @@ def extract_docx_state(path: Path) -> dict:
                 a, b = int(m_rng.group(1)), int(m_rng.group(2))
                 if 0 < b - a <= 50:
                     cited_nums.update(range(a, b + 1))
+                elif b > a:
+                    cited_nums.update((a, b))
             elif part.isdigit():
                 cited_nums.add(int(part))
 
     years = set(re.findall(r"\b(?:19\d{2}|20\d{2})\b", full_text))
-    percents = {m.replace(",", ".").replace(" ", "") for m in re.findall(r"\b\d+(?:[.,]\d+)?\s*%", full_text)}
+    decimals = {m.replace("−", "-").replace(",", ".") for m in re.findall(r"(?<![A-Za-z0-9_])[-+−]?\d+[.,]\d+\b", full_text)}
+    percents = {re.sub(r"\s+", "", m.replace(",", ".").replace("−", "-")) for m in re.findall(r"(?<![A-Za-z0-9_])[-+−]?\d+(?:[.,]\d+)?\s*%", full_text)}
+    track_changes = len(list(body.iter(f"{W_NS}ins"))) + len(list(body.iter(f"{W_NS}del")))
 
-    prose_only = "\n".join(
-        "".join(x.text for x in p.iter(f"{W_NS}t") if x.text)
-        for p in body.iter(f"{W_NS}p")
-    )
+    prose_only = "\n".join(prose_paras)
     inv_found = find_invisible(full_text)
     homoglyphs = find_homoglyphs(prose_only)
 
@@ -330,6 +397,7 @@ def extract_docx_state(path: Path) -> dict:
         "em_dashes": prose_only.count("\u2014"),
         "double_spaces": len(re.findall(r" {2,}", full_text)),
         "python_docx_meta": "python-docx" in core_xml.lower(),
+        "track_changes": track_changes,
         "latex_leaks": LATEX_LEAK_RE.findall(full_text),
         "colored_tables": find_colored_tables(tables),
         "colored_headings": slop_fmt["colored_headings"],
@@ -345,12 +413,15 @@ def extract_docx_state(path: Path) -> dict:
         "maths_xml": maths_xml,
         "fn_refs": fn_refs,
         "fn_defs": fn_defs,
+        "en_refs": en_refs,
+        "en_defs": en_defs,
         "drawings_count": len(drawings),
         "media_files": media_files,
         "tables_count": len(tables),
         "table_numbers": table_numbers,
         "cited_nums": sorted(cited_nums),
         "years": years,
+        "decimals": decimals,
         "percents": percents,
         "word_count": word_count,
         "hygiene": hygiene,
@@ -365,6 +436,11 @@ def main() -> int:
         "--no-gost",
         action="store_true",
         help="Отключить предупреждения про цветные таблицы/заголовки/врезки (для шаблонов IEEE/ACM/Nature)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Возвращать exit 1 также при предупреждениях Fact Lock или гигиены ([WARN])",
     )
     args = parser.parse_args()
 
@@ -402,6 +478,12 @@ def main() -> int:
     else:
         errors.append(f"Изменились сноски: refs {st_b['fn_refs']} -> {st_a['fn_refs']}, defs {st_b['fn_defs']} -> {st_a['fn_defs']}")
 
+    if st_b["en_refs"] == st_a["en_refs"] and st_b["en_defs"] == st_a["en_defs"]:
+        if st_a["en_refs"] or st_a["en_defs"]:
+            print(f"  [OK] Концевые сноски: сохранены все {len(st_a['en_refs'])} ссылок / {len(st_a['en_defs'])} определений.")
+    else:
+        errors.append(f"Изменились концевые сноски: refs {st_b['en_refs']} -> {st_a['en_refs']}, defs {st_b['en_defs']} -> {st_a['en_defs']}")
+
     if st_b["drawings_count"] == st_a["drawings_count"]:
         print(f"  [OK] Рисунки (w:drawing): {st_a['drawings_count']} шт. (media: {len(st_a['media_files'])})")
     else:
@@ -424,21 +506,29 @@ def main() -> int:
 
     lost_years = sorted(st_b["years"] - st_a["years"])
     added_years = sorted(st_a["years"] - st_b["years"])
+    lost_decs = sorted(st_b["decimals"] - st_a["decimals"])
+    added_decs = sorted(st_a["decimals"] - st_b["decimals"])
     lost_pcts = sorted(st_b["percents"] - st_a["percents"])
     added_pcts = sorted(st_a["percents"] - st_b["percents"])
-    if not lost_years and not lost_pcts and not added_years and not added_pcts:
-        print(f"  [OK] Fact Lock: все годы ({len(st_b['years'])}) и проценты ({len(st_b['percents'])}) сохранены.")
+    if not lost_years and not lost_pcts and not added_years and not added_pcts and not lost_decs and not added_decs:
+        print(f"  [OK] Fact Lock: все годы ({len(st_b['years'])}), десятичные ({len(st_b['decimals'])}) и проценты ({len(st_b['percents'])}) сохранены.")
     else:
         if lost_years:
             warnings.append(f"Fact Lock — пропали годы: {lost_years}")
         if added_years:
             warnings.append(f"Fact Lock — добавлены годы (проверь на отсебятину): {added_years}")
+        if lost_decs:
+            warnings.append(f"Fact Lock — пропали десятичные: {lost_decs[:10]}")
+        if added_decs:
+            warnings.append(f"Fact Lock — добавлены десятичные (проверь на отсебятину): {added_decs[:10]}")
         if lost_pcts:
             warnings.append(f"Fact Lock — пропали проценты: {lost_pcts}")
         if added_pcts:
             warnings.append(f"Fact Lock — добавлены проценты (проверь на отсебятину): {added_pcts}")
 
     hyg = st_a["hygiene"]
+    if hyg["track_changes"]:
+        warnings.append(f"В документе остались непринятые исправления Track Changes (w:ins/w:del): {hyg['track_changes']} шт.")
     if hyg["invisible"]:
         warnings.append(f"Найдены невидимые/спецсимволы: {hyg['invisible']}")
     if hyg["homoglyphs"]:
@@ -481,6 +571,8 @@ def main() -> int:
         print("ИТОГ: все охраняемые элементы и Fact Lock сохранены, замечаний по гигиене нет.")
     elif not errors:
         print("ИТОГ: охраняемые элементы сохранены, но есть предупреждения (см. [WARN]).")
+        if args.strict:
+            return 1
     else:
         print("ИТОГ: обнаружены расхождения в охраняемых элементах (см. [ERR]).")
         return 1
