@@ -115,19 +115,21 @@ Sample output (EN):
 
 Requires `pip install -r requirements-neural.txt` (`transformers>=5.0` for ModernBERT `TokenizersBackend`).
 
-| Language | Mode / Key | Hugging Face Model | Notes |
-| --- | --- | --- | --- |
-| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Fast modern RU LLM detector (`LLMTrace`) |
-| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Compact `aiw-ru` classifier (`LLMTrace`) |
-| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small`, long context (up to 2048 tok in script), low FP |
-| **RU** | `--neural`: `ruatd` *(optional)* | `orzhan/ruroberta-ruatd-binary` | Legacy RuATD model (opt-in via `--models ruatd`) |
-| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | `ModernBERT` 8k trained on **RAID + MAGE** (low FP on academic EN) |
-| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | Lightweight `e5-small` (127 MB) trained on **RAID**, fast on CPU |
-| **EN** | `--neural`: `desklib` *(optional)* | `desklib/ai-text-detector-academic-v1.01` | Academic `DeBERTa-v3-large` (768-tok window, opt-in via `--models modernbert-raid,desklib`) |
-| **EN** | `--neural`: `radar` *(optional)* | `TrustSafeAI/RADAR-Vicuna-7B` | Adversarial `RoBERTa-large` trained against paraphrasers (`--models radar`) |
-| **EN** | `--neural`: `fakespot`, `rasbt` *(optional)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Additional opt-in classifiers via `--models` |
-| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(default)* | **Fast-DetectGPT + Lastde (ICLR 2025)**: curvature, perplexity & cosine MDE |
-| **RU + EN** | `--binoculars` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` + `0.5B-Instruct` | **Binoculars (ICML 2024)** `PPL(Instruct)/H(P_Base,P_Instruct)` + black-box Fast-DetectGPT |
+| Language | Mode / Key | Hugging Face Model | HF License | Notes |
+| --- | --- | --- | --- | --- |
+| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | MIT | Fast modern RU LLM detector (`LLMTrace`) |
+| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | MIT | Compact `aiw-ru` classifier (`LLMTrace`) |
+| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | Apache-2.0 | `RuModernBERT-small`, long context (up to 2048 tok in script), low FP |
+| **RU** | `--neural`: `ruatd` *(optional)* | `orzhan/ruroberta-ruatd-binary` | unspecified | Legacy RuATD model (opt-in via `--models ruatd`) |
+| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | Apache-2.0 | `ModernBERT` 8k trained on **RAID + MAGE** (low FP on academic EN) |
+| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | MIT | Lightweight `e5-small` (127 MB) trained on **RAID**, fast on CPU |
+| **EN** | `--neural`: `desklib` *(optional)* | `desklib/ai-text-detector-academic-v1.01` | MIT | Academic `DeBERTa-v3-large` (768-tok window, opt-in via `--models modernbert-raid,desklib`) |
+| **EN** | `--neural`: `radar` *(optional)* | `TrustSafeAI/RADAR-Vicuna-7B` | unspecified | Adversarial `RoBERTa-large` trained against paraphrasers (`--models radar`) |
+| **EN** | `--neural`: `fakespot`, `rasbt` *(optional)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Apache-2.0 | Additional opt-in classifiers via `--models` |
+| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(default)* | Apache-2.0 | **Fast-DetectGPT + Lastde (ICLR 2025)**: curvature, perplexity & cosine MDE |
+| **RU + EN** | `--binoculars` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` + `0.5B-Instruct` | Apache-2.0 | **Binoculars (ICML 2024)** `PPL(Instruct)/H(P_Base,P_Instruct)` + black-box Fast-DetectGPT |
+
+> **Licenses:** This repository's MIT license covers its code, prompts, and documentation only. No model weights are bundled; optional models downloaded via `--allow-download` are governed by their own Hugging Face licenses (all default models are MIT / Apache-2.0).
 
 > **Note:** On very short excerpts (<100 words), English neural detectors still over-flag; on full paragraphs/sections (150+ words), `modernbert-raid` keeps false positives low. Pair `--neural` with `--curvature` (`curv ↓`, `PPL ↑` in `--compare`) and always treat scores as diagnostics, never as a target or guarantee.
 

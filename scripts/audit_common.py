@@ -204,6 +204,10 @@ _HEADING_KEYWORDS = {
 
 def is_section_heading(line: str) -> bool:
     s = line.strip()
+    for ch in INVISIBLE_CHARS:
+        if ch in s:
+            s = s.replace(ch, "")
+    s = s.strip()
     if not s or len(s) > 130:
         return False
     if re.match(r"^#{1,6}\s+\S", s):
@@ -913,6 +917,48 @@ _INNER_AUTHOR_YEAR_RE = re.compile(
 )
 
 
+_CROSS_REF_CANON: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:таблиц|табл|tables?|tab)", re.I), "table"),
+    (re.compile(r"^(?:рисун|рис|figures?|fig)", re.I), "fig"),
+    (re.compile(r"^(?:формул|equations?|eq)", re.I), "eq"),
+    (re.compile(r"^(?:раздел|разд|sections?|sec)", re.I), "sec"),
+    (re.compile(r"^(?:глав|chapters?|ch)", re.I), "ch"),
+    (re.compile(r"^(?:теорем|theorems?|thm)", re.I), "thm"),
+    (re.compile(r"^(?:лемм|lemmas?|lem)", re.I), "lem"),
+)
+_NON_AUTHOR_WORDS = {
+    "москва", "санкт-петербург", "петербург", "россия", "рф", "ссср", "сша", "европа", "китай",
+    "лондон", "берлин", "париж", "токио", "пекин", "новосибирск", "казань", "екатеринбург",
+    "moscow", "london", "paris", "berlin", "tokyo", "beijing", "boston", "chicago", "stanford",
+    "russia", "china", "europe", "usa", "uk", "germany", "france", "japan", "india", "canada",
+    "данные", "таблица", "рисунок", "версия", "издание", "отчёт", "отчет", "обзор", "глава", "раздел",
+    "data", "table", "figure", "version", "release", "edition", "report", "review", "chapter", "section",
+    "январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+    "spring", "summer", "autumn", "fall", "winter", "весна", "лето", "осень", "зима",
+}
+
+
+def _canonicalize_cross_ref(raw_ref: str) -> str:
+    cleaned = re.sub(r"\s+", " ", raw_ref.strip().lower()).replace("(", "").replace(")", "").strip()
+    m_num = re.search(r"(\d+(?:\.\d+)*)$", cleaned)
+    if not m_num:
+        return cleaned
+    num = m_num.group(1)
+    for pat, label in _CROSS_REF_CANON:
+        if pat.match(cleaned):
+            return f"{label} {num}"
+    return cleaned
+
+
+def _canonicalize_author_year(auth: str, yr: str) -> str | None:
+    a_clean = re.sub(r"\s+", " ", auth.strip()).rstrip(",.")
+    first_tok = re.split(r"[\s,]+", a_clean)[0].lower()
+    if first_tok in _NON_AUTHOR_WORDS:
+        return None
+    return f"{a_clean.lower()}, {yr.lower()}"
+
+
 def extract_facts(text: str, lang: str = "ru", raw_tex: str = "") -> dict:
     """Extended Fact Lock extractor: citations (incl. TeX keys & author-year), years, signed decimals, sci-notation, signed percents, N=, cross-refs, units, URLs, code, quotes, qualifiers."""
     citations: set[str] = set()
@@ -942,15 +988,21 @@ def extract_facts(text: str, lang: str = "ru", raw_tex: str = "") -> dict:
     percents = {re.sub(r"\s+", "", m.replace(",", ".").replace("−", "-")) for m in SIGNED_PERCENT_RE.findall(text)}
     sci_nums = {m.replace(",", ".").replace("−", "-").lower() for m in SCI_NOTATION_RE.findall(text)}
     sample_sizes = {re.sub(r"\s+", "", m).lower() for m in SAMPLE_SIZE_RE.findall(text)}
-    cross_refs = {re.sub(r"\s+", " ", m.strip().lower()).replace("(", "").replace(")", "").strip() for m in CROSS_REF_RE.findall(text)}
+    cross_refs = {_canonicalize_cross_ref(m) for m in CROSS_REF_RE.findall(text)}
     author_years: set[str] = set()
     for m_ay in AUTHOR_YEAR_RE.finditer(text):
         chunk = m_ay.group(0)
         if chunk.startswith("("):
             for auth, yr in _INNER_AUTHOR_YEAR_RE.findall(chunk):
-                author_years.add(re.sub(r"\s+", " ", f"{auth.strip()}, {yr}"))
+                canon = _canonicalize_author_year(auth, yr)
+                if canon:
+                    author_years.add(canon)
         else:
-            author_years.add(re.sub(r"\s+", " ", chunk.strip()))
+            m_nar = re.match(r"^(.*?)\s*\(((?:19\d{2}|20\d{2})[a-z]?)\)$", chunk.strip())
+            if m_nar:
+                canon = _canonicalize_author_year(m_nar.group(1), m_nar.group(2))
+                if canon:
+                    author_years.add(canon)
     units = {f"{val.replace(',', '.').replace('−', '-')} {u}" for val, u in UNITS_RE.findall(text)}
     urls = {u.rstrip(".,;:") for u in URL_RE.findall(text)}
     code = set(INLINE_CODE_RE.findall(text))

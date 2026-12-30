@@ -381,7 +381,12 @@ def extract_docx_state(path: Path) -> dict:
                 cited_nums.add(int(part))
 
     years = set(re.findall(r"\b(?:19\d{2}|20\d{2})\b", full_text))
-    decimals = {m.replace("−", "-").replace(",", ".") for m in re.findall(r"(?<![A-Za-z0-9_])[-+−]?\d+[.,]\d+\b", full_text)}
+    decimals = set()
+    for m in re.findall(r"(?<![A-Za-z0-9_])[-+−]?\d+[.,]\d+\b", full_text):
+        norm = m.replace("−", "-")
+        if "," in norm and re.fullmatch(r"[-+]?\d{1,3}(?:,\d{3})+", norm):
+            continue
+        decimals.add(norm.replace(",", "."))
     percents = {re.sub(r"\s+", "", m.replace(",", ".").replace("−", "-")) for m in re.findall(r"(?<![A-Za-z0-9_])[-+−]?\d+(?:[.,]\d+)?\s*%", full_text)}
     track_changes = len(list(body.iter(f"{W_NS}ins"))) + len(list(body.iter(f"{W_NS}del")))
 

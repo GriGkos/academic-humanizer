@@ -944,8 +944,8 @@ A & B \\
         self.assertNotIn("1.200", f_r2["decimals"])
         self.assertIn("-2.8e-4", f_r2["sci_nums"])
         self.assertIn("-10 °C", f_r2["units"])
-        self.assertIn("таблице 2", f_r2["cross_refs"])
-        self.assertIn("eq. 4", f_r2["cross_refs"])
+        self.assertIn("table 2", f_r2["cross_refs"])
+        self.assertIn("eq 4", f_r2["cross_refs"])
         self.assertTrue({"1", "2", "3"}.issubset(f_r2["citations"]))
         self.assertEqual(len(f_r2["author_years"]), 3)
         q_ru = extract_qualifiers("Это необходимое и достаточное условие.", lang="ru")
@@ -968,7 +968,7 @@ A & B \\
             make_chunks,
             strip_tex_for_prose,
         )
-        from check_docx_preservation import extract_docx_state, find_colored_tables
+        from check_docx_preservation import extract_docx_state
         from check_latex_preservation import extract as tex_extract
 
         # 1. make_chunks preserves terminal punctuation on overlong paragraphs
@@ -1099,7 +1099,6 @@ A & B \\
             self.assertNotIn('xmlns="http://www.w3.org/2000/svg"', ox[:ox.find(">", ox.find("<w:document")) + 1])
 
     def test_round4_audit_fixes(self) -> None:
-        import json
         import xml.etree.ElementTree as ET
         sys.path.insert(0, str(SCRIPTS))
         from audit_common import (
@@ -1283,6 +1282,62 @@ A & B \\
         self.assertFalse(is_section_heading("150 Patients Enrolled"))
         self.assertTrue(_is_docx_heading("Protocol Section", "protocol", 0))
         self.assertTrue(_is_author_header("Subtitle", "подзаголовок"))
+
+    def test_pr2_review_fixes_canonical_refs_patterns_and_headings_hygiene(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        from audit_common import extract_facts
+
+        # 1. Cross-refs canonicalize Russian cases & EN abbreviations so rephrasing does not fail --strict
+        self.assertEqual(
+            extract_facts("Как показано в таблице 1 и на рисунке 2.", lang="ru")["cross_refs"],
+            extract_facts("По данным табл. 1 и рис. 2.", lang="ru")["cross_refs"],
+        )
+        self.assertEqual(
+            extract_facts("Equation (2) and Table 1 show the bound.", lang="en")["cross_refs"],
+            extract_facts("Eq. 2 and Tab. 1 show the bound.", lang="en")["cross_refs"],
+        )
+
+        # 2. Author-year canonicalizes narrative vs parenthetical forms and skips non-author city/year parens
+        self.assertEqual(
+            extract_facts("Иванов (2021) показал сходимость.", lang="ru")["author_years"],
+            extract_facts("Сходимость показана ранее (Иванов, 2021).", lang="ru")["author_years"],
+        )
+        self.assertEqual(
+            extract_facts("Эксперимент провели в лаборатории (Москва, 2022).", lang="ru")["author_years"],
+            set(),
+        )
+
+        # 3. Normal scientific definitions/verbs do not trigger false style penalties
+        with tempfile.TemporaryDirectory() as td:
+            p_ru = Path(td) / "ru_def.txt"
+            p_ru.write_text("Модель представляет собой систему дифференциальных уравнений на отрезке.", encoding="utf-8")
+            r_ru = run_script("audit_style_ru.py", "--input", str(p_ru), "--genre", "article")
+            self.assertNotIn("избегание-связки", r_ru.stdout)
+
+            p_en = Path(td) / "en_sci.txt"
+            p_en.write_text("We utilize quantile preprocessing to enhance accuracy and facilitate convergence within this paradigm.", encoding="utf-8")
+            r_en = run_script("audit_style_en.py", "--input", str(p_en), "--genre", "article")
+            self.assertNotIn("ai-vocab", r_en.stdout)
+
+            # 4. Invisible char inside a section heading is still caught
+            p_hd = Path(td) / "hd_zwsp.txt"
+            p_hd.write_text("ВВЕДЕНИЕ\u200b\n\nОбычный научный абзац без штампов и с достаточной длиной текста.", encoding="utf-8")
+            r_hd = run_script("audit_style_ru.py", "--input", str(p_hd), "--strict")
+            self.assertEqual(r_hd.returncode, 1)
+            self.assertIn("ZWSP(U+200B)=1", r_hd.stdout)
+
+            # 5. check_docx_preservation excludes thousands separators like 1,200 from decimals
+            from check_docx_preservation import extract_docx_state
+            d_th = Path(td) / "thousands.docx"
+            with zipfile.ZipFile(d_th, "w") as z:
+                z.writestr(
+                    "word/document.xml",
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    '<w:body><w:p><w:r><w:t>Dataset has 1,200 rows and 3.5 error.</w:t></w:r></w:p></w:body></w:document>',
+                )
+            st_th = extract_docx_state(d_th)
+            self.assertNotIn("1.200", st_th["decimals"])
+            self.assertIn("3.5", st_th["decimals"])
 
 
 

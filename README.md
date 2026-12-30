@@ -162,19 +162,21 @@ python scripts/check_latex_preservation.py --before paper.tex --after paper_edit
 
 Оба флага опциональны и работают на CPU или GPU после однократного кэширования моделей (`--allow-download`). Для ModernBERT используется расширенное окно до 2048 токенов (требуется `transformers>=5.0` из-за `TokenizersBackend`); на старых версиях `transformers` ModernBERT мягко пропускается, а `bert` и `mini-frida` продолжают работать.
 
-| Язык | Режим / ключ | Модель на Hugging Face | Роль |
-| --- | --- | --- | --- |
-| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | Быстрый детектор современных LLM (`LLMTrace`) |
-| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | Компактный детектор линейки `aiw-ru` (`LLMTrace`) |
-| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | `RuModernBERT-small`, 8k контекст, низкий FP (лучшая RU-модель для CPU) |
-| **RU** | `--neural`: `ruatd` *(опция)* | `orzhan/ruroberta-ruatd-binary` | Старый бенчмарк RuATD (включается вручную через `--models ruatd`) |
-| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | `ModernBERT` 8k, обучена на **RAID + MAGE** (низкий FP на научном EN) |
-| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | Лёгкий `e5-small` (127 МБ) на **RAID**, быстрый второй голос на CPU |
-| **EN** | `--neural`: `desklib` *(опция)* | `desklib/ai-text-detector-academic-v1.01` | `DeBERTa-v3-large` (академический EN, окно 768 tok; `--models modernbert-raid,desklib`) |
-| **EN** | `--neural`: `radar` *(опция)* | `TrustSafeAI/RADAR-Vicuna-7B` | `RoBERTa-large` (IBM), обучена против перефразировщиков (`--models radar`) |
-| **EN** | `--neural`: `fakespot`, `rasbt` *(опция)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Дополнительные модели (включаются вручную через `--models`) |
-| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(по умолчанию)* | **Fast-DetectGPT + Lastde (ICLR 2025)**: кривизна условных вероятностей, перплексия и косинусная MDE |
-| **RU + EN** | `--binoculars` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` + `0.5B-Instruct` | **Binoculars (ICML 2024)** `PPL(Instruct)/H(P_Base,P_Instruct)` + бесплатный black-box Fast-DetectGPT |
+| Язык | Режим / ключ | Модель на Hugging Face | Лицензия HF | Роль |
+| --- | --- | --- | --- | --- |
+| **RU** | `--neural`: `bert` *(default)* | `toiletsandpaper/russian-ai-text-detector-bert` | MIT | Быстрый детектор современных LLM (`LLMTrace`) |
+| **RU** | `--neural`: `mini-frida` *(default)* | `toiletsandpaper/russian-ai-text-detector-mini-frida` | MIT | Компактный детектор линейки `aiw-ru` (`LLMTrace`) |
+| **RU** | `--neural`: `modernbert` *(default)* | `toiletsandpaper/russian-ai-text-detector-modernbert` | Apache-2.0 | `RuModernBERT-small`, 8k контекст, низкий FP (лучшая RU-модель для CPU) |
+| **RU** | `--neural`: `ruatd` *(опция)* | `orzhan/ruroberta-ruatd-binary` | не указана | Старый бенчмарк RuATD (включается вручную через `--models ruatd`) |
+| **EN** | `--neural`: `modernbert-raid` *(default)* | `GeorgeDrayson/modernbert-ai-detection-raid-mage` | Apache-2.0 | `ModernBERT` 8k, обучена на **RAID + MAGE** (низкий FP на научном EN) |
+| **EN** | `--neural`: `e5-raid` *(default)* | `MayZhou/e5-small-lora-ai-generated-detector` | MIT | Лёгкий `e5-small` (127 МБ) на **RAID**, быстрый второй голос на CPU |
+| **EN** | `--neural`: `desklib` *(опция)* | `desklib/ai-text-detector-academic-v1.01` | MIT | `DeBERTa-v3-large` (академический EN, окно 768 tok; `--models modernbert-raid,desklib`) |
+| **EN** | `--neural`: `radar` *(опция)* | `TrustSafeAI/RADAR-Vicuna-7B` | не указана | `RoBERTa-large` (IBM), обучена против перефразировщиков (`--models radar`) |
+| **EN** | `--neural`: `fakespot`, `rasbt` *(опция)* | `fakespot-ai/...`, `rasbt/ai-text-detector-modernbert` | Apache-2.0 | Дополнительные модели (включаются вручную через `--models`) |
+| **RU + EN** | `--curvature` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` *(по умолчанию)* | Apache-2.0 | **Fast-DetectGPT + Lastde (ICLR 2025)**: кривизна условных вероятностей, перплексия и косинусная MDE |
+| **RU + EN** | `--binoculars` *(zero-shot)* | `Qwen/Qwen2.5-0.5B` + `0.5B-Instruct` | Apache-2.0 | **Binoculars (ICML 2024)** `PPL(Instruct)/H(P_Base,P_Instruct)` + бесплатный black-box Fast-DetectGPT |
+
+> **Лицензии:** лицензия MIT этого репозитория распространяется только на код, промпты и документацию. Веса моделей в репозитории не хранятся – при использовании `--allow-download` они скачиваются с Hugging Face на условиях собственных лицензий моделей (все дефолтные модели – MIT / Apache-2.0).
 
 > **Как читать `--curvature` / `--binoculars`:** при сравнении `--compare` падение кривизны (`curv ↓`, `BB-curv ↓`), более отрицательный `Lastde`, рост перплексии (`PPL ↑`) и `Binoculars ↑` независимо от BERT-классификаторов показывают, что текст стал менее «предсказуемо-машинным». Также сканеры считают `MATTR`, forced triads и формульные мини-выводы, поддерживают `--json` и `--strict`.
 > **Оговорка по EN `--neural`:** на сверхкоротких фрагментах (<100 слов) англоязычные детекторы всё равно склонны завышать `P(AI)` – на нормальных разделах (150+ слов) `modernbert-raid` даёт низкий FP. Ориентируйся прежде всего на детерминированный аудит, Fact Lock и живую вычитку.

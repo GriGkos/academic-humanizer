@@ -43,8 +43,7 @@ AI_PATTERNS_EN: list[tuple[str, re.Pattern[str], float]] = [
         r"\b(?:delve(?:s|d|ing)?|underscore(?:s|d|ing)?|tapestry|testament|pivotal|showcase(?:s|d|ing)?|"
         r"foster(?:s|ed|ing)?|realm|seamless(?:ly)?|intricate|intricacies|meticulous(?:ly)?|"
         r"bolster(?:s|ed|ing)?|garner(?:s|ed|ing)?|interplay|vibrant|groundbreaking|enduring|"
-        r"leverage(?:s|d|ing)?|utilize(?:s|d|ing)?|facilitate(?:s|d|ing)?|enhance(?:s|d|ing)?|"
-        r"holistic|multifaceted|paradigm|synergy|nuanced|streamline(?:s|d|ing)?|cornerstone|catalyst|ever-evolving|"
+        r"holistic|multifaceted|synergy|nuanced|cornerstone|catalyst|ever-evolving|"
         r"(?:evolving|digital|research|broader)\s+landscape)\b", re.I
     ), 1.4),
     ("significance-hype", re.compile(
@@ -252,7 +251,8 @@ def analyze_heuristics_en(sections: list[Section], raw_text: str, fmt: str, genr
             )
         )
 
-    inv_found = find_invisible(all_text)
+    visible_scope = "\n".join([sec.title for sec in sections] + plain_paras)
+    inv_found = find_invisible(visible_scope)
     homoglyphs = find_homoglyphs(all_text)
     double_spaces = len(re.findall(r" {2,}", all_text))
     latex_leaks = len(LATEX_LEAK_RE.findall(all_text)) if fmt != "tex" else 0
